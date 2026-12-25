@@ -1,0 +1,138 @@
+{
+ "generatedAt": "2026-12-25T12:44:58.386Z",
+ "ibge": {
+  "setores": 793,
+  "urbanos": 772,
+  "populacaoShp": 409657,
+  "populacaoCsvBasico": 409657,
+  "populacaoOficial": 409657,
+  "domiciliosIbgeUrbano": 178871,
+  "domiciliosCnefeUrbano": 177447,
+  "correlacaoDomiciliosIbgeVsCnefePorSetor": 0.983
+ },
+ "cnefe": {
+  "enderecos": 209669,
+  "porEspecie": {
+   "1": 179976,
+   "2": 141,
+   "3": 340,
+   "4": 335,
+   "5": 795,
+   "6": 22848,
+   "7": 4750,
+   "8": 484
+  },
+  "qualidadeCoordenada": {
+   "1": 174538,
+   "2": 28641,
+   "3": 4269,
+   "4": 2217,
+   "5": 1,
+   "6": 3
+  },
+  "foraDoRecorte": 569,
+  "nomesVagos": 1859,
+  "lotesAgrupados": 146653
+ },
+ "predios": {
+  "footprintsOsm": 8230,
+  "areaTotalHa": 502.03,
+  "comBuildingLevelsPct": 5.3,
+  "comHeightPct": 4.5,
+  "tipoEspecificoPct": 46,
+  "cobertura": {
+   "lotesResidenciaisCnefe": 121405,
+   "lotesDentroDeFootprintOsmPct": 0.4,
+   "domiciliosCnefe": 178097,
+   "domiciliosEmLotesComFootprintPct": 2.1,
+   "razaoFootprintsPorLoteMedianaSetor": 0.005,
+   "setoresUrbanosSemNenhumFootprint": 332,
+   "setoresUrbanosComMenosDe10PctPct": 79.4
+  }
+ },
+ "vias": {
+  "ways": 12221,
+  "links": 27188,
+  "nos": 17767,
+  "extensaoKm": 3037,
+  "porClasse": {
+   "unclassified": {
+    "ways": 599,
+    "km": 399.05208844189673
+   },
+   "tertiary": {
+    "ways": 1481,
+    "km": 326.1000882614857
+   },
+   "secondary": {
+    "ways": 1611,
+    "km": 299.4264840043034
+   },
+   "residential": {
+    "ways": 7525,
+    "km": 1825.0376793040627
+   },
+   "trunk": {
+    "ways": 253,
+    "km": 43.82954021323838
+   },
+   "primary": {
+    "ways": 193,
+    "km": 34.15520039426618
+   },
+   "motorway": {
+    "ways": 376,
+    "km": 125.58905178385041
+   },
+   "living_street": {
+    "ways": 183,
+    "km": 15.778987347148371
+   }
+  },
+  "comLanesPct": 20.1,
+  "comMaxspeedPct": 24,
+  "comOnewayExplicitoPct": 36.3,
+  "onewayImplicito": 174,
+  "comNomePct": 87.5,
+  "comSurfacePct": 35.5,
+  "linksNaMaiorComponenteConexaPct": 99.8,
+  "semaforosOsm": 574
+ },
+ "servicos": {
+  "poisOsm": {
+   "pharmacy": 118,
+   "fuel": 88,
+   "restaurant": 56,
+   "library": 9,
+   "fast_food": 1,
+   "newsstand": 1,
+   "fire_station": 6,
+   "bank": 38,
+   "theatre": 8,
+   "doctors": 6,
+   "marketplace": 4,
+   "place_of_worship": 212,
+   "hospital": 36,
+   "school": 153,
+   "kindergarten": 84,
+   "police": 15,
+   "clinic": 64,
+   "college": 9,
+   "dentist": 2,
+   "pub": 1,
+   "cinema": 3,
+   "bus_station": 10,
+   "townhall": 4,
+   "university": 5
+  },
+  "facilitiesUsadas": 369,
+  "escolasOsm": 244,
+  "saudeOsm": 97
+ },
+ "onibus": {
+  "relacoesRouteBus": 244,
+  "linhasUsadas": 219,
+  "paradasPorLinhaMedia": 32,
+  "refsDistintas": 88
+ }
+}
