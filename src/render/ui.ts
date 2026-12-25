@@ -20,7 +20,6 @@ export class UI {
   private iv!: Interventions;
   private renderer!: Renderer;
   private sim!: Simulation;
-  private drag: { x: number; y: number; moved: boolean } | null = null;
   private lastPanel = 0;
   private logLen = 0;
   onSave: () => void = () => {}; onLoad: (f: File) => void = () => {};
@@ -70,18 +69,44 @@ export class UI {
     $('save').onclick = () => this.onSave();
     $('load').onclick = () => $('file').click();
     $('file').onchange = (e) => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) this.onLoad(f); };
-    // mouse
+    // ponteiro unificado (mouse + toque): 1 dedo/botão = arrastar ou tocar; 2 dedos = pinça (zoom + mover)
     const c = this.dyn;
+    const pts = new Map<number, { x: number; y: number }>();
+    let tap: { x: number; y: number; moved: boolean; t: number } | null = null;
+    let pinch: { d: number; cx: number; cy: number } | null = null;
+    const rel = (e: PointerEvent) => { const r = c.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+    const pinchState = () => { const [a, b] = [...pts.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 }; };
     c.addEventListener('wheel', (e) => { e.preventDefault(); this.vp.zoomAt(e.offsetX, e.offsetY, e.deltaY < 0 ? 1.2 : 1 / 1.2); }, { passive: false });
-    c.addEventListener('mousedown', (e) => { this.drag = { x: e.clientX, y: e.clientY, moved: false }; });
-    window.addEventListener('mouseup', (e) => {
-      const d = this.drag; this.drag = null;
-      if (d && !d.moved && e.target === this.dyn) this.click(e.offsetX, e.offsetY);
+    c.addEventListener('pointerdown', (e) => {
+      c.setPointerCapture(e.pointerId); pts.set(e.pointerId, rel(e));
+      if (pts.size === 1) tap = { ...rel(e), moved: false, t: performance.now() };
+      else { tap = null; pinch = pinchState(); }
     });
-    window.addEventListener('mousemove', (e) => {
-      if (this.drag) { const dx = e.clientX - this.drag.x, dy = e.clientY - this.drag.y; if (Math.abs(dx) + Math.abs(dy) > 3) this.drag.moved = true; if (this.drag.moved) { this.vp.pan(dx, dy); this.drag.x = e.clientX; this.drag.y = e.clientY; } return; }
-      if (e.target === this.dyn) this.hover(e.offsetX, e.offsetY);
+    c.addEventListener('pointermove', (e) => {
+      const p = rel(e);
+      if (!pts.has(e.pointerId)) { if (e.pointerType === 'mouse') this.hover(p.x, p.y); return; }
+      const prev = pts.get(e.pointerId)!; pts.set(e.pointerId, p);
+      if (pts.size >= 2 && pinch) {
+        const n = pinchState();
+        this.vp.pan(n.cx - pinch.cx, n.cy - pinch.cy);
+        this.vp.zoomAt(n.cx, n.cy, n.d / pinch.d);
+        pinch = n; return;
+      }
+      if (tap) {
+        if (Math.abs(p.x - tap.x) + Math.abs(p.y - tap.y) > (e.pointerType === 'mouse' ? 3 : 10)) tap.moved = true;
+        if (tap.moved) this.vp.pan(p.x - prev.x, p.y - prev.y);
+      }
     });
+    const end = (e: PointerEvent) => {
+      const t = tap; pts.delete(e.pointerId);
+      if (pts.size < 2) pinch = null;
+      if (e.type === 'pointerup' && t && !t.moved && pts.size === 0) { tap = null; this.click(t.x, t.y); }
+      if (pts.size === 0) tap = null;
+    };
+    c.addEventListener('pointerup', end); c.addEventListener('pointercancel', end);
+    // painéis recolhíveis (mobile)
+    const panel = (id: string, btn: string) => { $(btn).onclick = () => { const on = !$(id).classList.contains('open'); document.querySelectorAll('aside').forEach((a) => a.classList.remove('open')); document.querySelectorAll('.pbtn').forEach((x) => x.classList.remove('on')); if (on) { $(id).classList.add('open'); $(btn).classList.add('on'); } }; };
+    panel('left', 'pbL'); panel('right', 'pbR');
     window.addEventListener('keydown', (e) => {
       if (e.code === 'Space') { e.preventDefault(); this.setSpeed(this.sim.engine.clock.paused ? (this.sim.engine.clock.speed || 60) : 0); }
       if (e.key === 'Escape') { this.state.draftStops = []; this.state.selectedLink = -1; this.setTool('inspect', ''); $('road').style.display = 'none'; }
