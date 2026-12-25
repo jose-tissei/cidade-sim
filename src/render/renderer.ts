@@ -176,16 +176,27 @@ export class Renderer {
         const list = buckets[gi][bk];
         if (!list.length) continue;
         c.strokeStyle = congestion ? BUCKET_COLOR[bk] : '#566074';
-        c.lineWidth = [WIDTH[2], WIDTH[3], WIDTH[6]][gi] * zoomW * (congestion && bk >= 3 ? 1.25 : 1);
-        c.beginPath();
-        for (const l of list) {
-          const s = d.geomOff[l], e = d.geomOff[l + 1];
-          for (let i = s; i < e; i++) { const X = vp.toScreenX(d.geom[i * 2]), Y = vp.toScreenY(d.geom[i * 2 + 1]); if (i === s) c.moveTo(X, Y); else c.lineTo(X, Y); }
+        const wmul = congestion ? [0.8, 1.1, 1.45, 1.9, 2.5, 3.0][bk] : 1;
+        if (congestion && bk >= 3) { // brilho (halo) nas vias em congestionamento
+          c.globalAlpha = alpha * 0.28; c.strokeStyle = BUCKET_COLOR[bk];
+          c.lineWidth = [WIDTH[2], WIDTH[3], WIDTH[6]][gi] * zoomW * wmul * 2.6;
+          this.pathOf(c, list); c.stroke(); c.globalAlpha = alpha;
+          c.strokeStyle = BUCKET_COLOR[bk];
         }
-        c.stroke();
+        c.lineWidth = [WIDTH[2], WIDTH[3], WIDTH[6]][gi] * zoomW * wmul;
+        this.pathOf(c, list); c.stroke();
       }
     }
     c.globalAlpha = 1;
+  }
+
+  private pathOf(c: CanvasRenderingContext2D, list: number[]) {
+    const vp = this.vp, d = this.w.graph.data;
+    c.beginPath();
+    for (const l of list) {
+      const s = d.geomOff[l], e = d.geomOff[l + 1];
+      for (let i = s; i < e; i++) { const X = vp.toScreenX(d.geom[i * 2]), Y = vp.toScreenY(d.geom[i * 2 + 1]); if (i === s) c.moveTo(X, Y); else c.lineTo(X, Y); }
+    }
   }
 
   private strokeLink(c: CanvasRenderingContext2D, l: number, color: string, width: number, dash: number[] = []) {
@@ -194,6 +205,38 @@ export class Renderer {
     c.beginPath();
     for (let i = d.geomOff[l]; i < d.geomOff[l + 1]; i++) { const X = vp.toScreenX(d.geom[i * 2]), Y = vp.toScreenY(d.geom[i * 2 + 1]); if (i === d.geomOff[l]) c.moveTo(X, Y); else c.lineTo(X, Y); }
     c.stroke(); c.setLineDash([]);
+  }
+
+
+  private heatCv = document.createElement('canvas'); private heatCtx = this.heatCv.getContext('2d')!;
+  /** densidade de carros (quente: azul→ciano→amarelo→laranja→branco) e pedestres (ciano translúcido), em grade de ~7 px */
+  private drawHeat(c: CanvasRenderingContext2D, alpha: number) {
+    const vp = this.vp, gw = Math.ceil(vp.w / HEAT_CELL), gh = Math.ceil(vp.h / HEAT_CELL);
+    const cars = new Float32Array(gw * gh), walk = new Float32Array(gw * gh);
+    this.w.agents.forEachMoving((x, y, mode) => {
+      const gx = Math.floor(vp.toScreenX(x) / HEAT_CELL), gy = Math.floor(vp.toScreenY(y) / HEAT_CELL);
+      if (gx < 0 || gy < 0 || gx >= gw || gy >= gh) return;
+      if (mode === 0) cars[gy * gw + gx]++; else walk[gy * gw + gx]++;
+    });
+    if (this.heatCv.width !== gw || this.heatCv.height !== gh) { this.heatCv.width = gw; this.heatCv.height = gh; }
+    const img = this.heatCtx.createImageData(gw, gh), px = img.data;
+    // referência absoluta: células maiores (zoom baixo) acumulam mais carros → normaliza pela área real da célula
+    const areaK = Math.max(0.5, Math.min(4, (HEAT_CELL / vp.k) / 40));
+    for (let i = 0; i < gw * gh; i++) {
+      const cn = cars[i], wn = walk[i];
+      if (cn > 0) {
+        const t = 1 - Math.exp(-cn / (1.6 * areaK));
+        const [r, g, b] = heatColor(t);
+        px[i * 4] = r; px[i * 4 + 1] = g; px[i * 4 + 2] = b; px[i * 4 + 3] = 70 + 185 * t;
+      } else if (wn > 0) {
+        const t = 1 - Math.exp(-wn / (3 * areaK));
+        px[i * 4] = 94; px[i * 4 + 1] = 231; px[i * 4 + 2] = 255; px[i * 4 + 3] = 40 + 120 * t;
+      }
+    }
+    this.heatCtx.putImageData(img, 0, 0);
+    c.globalAlpha = alpha; c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high';
+    c.drawImage(this.heatCv, 0, 0, gw * HEAT_CELL, gh * HEAT_CELL);
+    c.globalAlpha = 1;
   }
 
   // ---------------- dinâmica ----------------
@@ -221,23 +264,29 @@ export class Renderer {
       c.stroke();
       l.stopX.forEach((x, i) => { c.fillStyle = '#ff4fd8'; c.fillRect(vp.toScreenX(x) - 3, vp.toScreenY(l.stopY[i]) - 3, 6, 6); });
     }
-    // agentes
+    // agentes: mapa de calor com zoom baixo, pontos individuais ao aproximar
     if (s.showAgents) {
-      const p = this.pt;
-      const big = vp.k > 0.25 ? 3 : 2;
-      w.agents.forEachMoving((x, y, mode) => {
-        const X = vp.toScreenX(x), Y = vp.toScreenY(y);
-        if (X < -4 || Y < -4 || X > vp.w + 4 || Y > vp.h + 4) return;
-        c.fillStyle = mode === 0 ? '#ffffff' : mode === 3 ? '#ff9ff3' : '#5ee7ff';
-        c.fillRect(X - big / 2, Y - big / 2, big, big);
-      });
-      void p;
-      c.fillStyle = '#ff4fd8';
+      const heatA = vp.k >= 0.4 ? 0 : vp.k <= 0.2 ? 1 : (0.4 - vp.k) / 0.2;
+      const dotA = vp.k <= 0.12 ? 0 : vp.k >= 0.25 ? 1 : (vp.k - 0.12) / 0.13;
+      if (heatA > 0) this.drawHeat(c, heatA);
+      if (dotA > 0) {
+        const big = vp.k > 0.5 ? 5 : vp.k > 0.25 ? 4 : 3;
+        c.globalAlpha = dotA;
+        w.agents.forEachMoving((x, y, mode) => {
+          const X = vp.toScreenX(x), Y = vp.toScreenY(y);
+          if (X < -4 || Y < -4 || X > vp.w + 4 || Y > vp.h + 4) return;
+          c.fillStyle = mode === 0 ? '#ffffff' : mode === 3 ? '#ff9ff3' : '#5ee7ff';
+          c.fillRect(X - big / 2, Y - big / 2, big, big);
+        });
+        c.globalAlpha = 1;
+      }
+      // ônibus: sempre visíveis (quadrado com contorno)
+      c.fillStyle = '#ff4fd8'; c.strokeStyle = '#10141b'; c.lineWidth = 1;
       w.transit.forEachBus((x, y, load) => {
         const X = vp.toScreenX(x), Y = vp.toScreenY(y);
         if (X < -6 || Y < -6 || X > vp.w + 6 || Y > vp.h + 6) return;
-        const r = vp.k > 0.12 ? 3.5 : 2.2; void load;
-        c.fillRect(X - r, Y - r, r * 2, r * 2);
+        const r = vp.k > 0.25 ? 4 : vp.k > 0.12 ? 3 : 2; void load;
+        c.fillRect(X - r, Y - r, r * 2, r * 2); if (r > 2) c.strokeRect(X - r, Y - r, r * 2, r * 2);
       });
     }
     // rascunho de linha / fantasma de serviço
@@ -256,6 +305,15 @@ export class Renderer {
     }
     void LOT_KINDS; void ST;
   }
+}
+
+
+const HEAT_CELL = 7;
+const HEAT_STOPS: [number, number, number][] = [[20, 60, 160], [0, 190, 255], [255, 230, 60], [255, 110, 30], [255, 255, 255]];
+function heatColor(t: number): [number, number, number] {
+  const x = Math.max(0, Math.min(0.999, t)) * (HEAT_STOPS.length - 1), i = Math.floor(x), f = x - i;
+  const a = HEAT_STOPS[i], b = HEAT_STOPS[i + 1];
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
 }
 
 function shade(hex: string, f: number): string {

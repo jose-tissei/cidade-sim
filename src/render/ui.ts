@@ -237,7 +237,7 @@ export class UI {
     $('m-traf').innerHTML = kv('Carros em movimento', fmt(world.traffic.carsMoving * A.scale / 1.3)) + kv('Tempo médio de carro', s.avgCarMin.toFixed(1) + ' min')
       + kv('Vias arteriais lentas', `${m.congestedKm.toFixed(1)} / ${m.arterialKm.toFixed(0)} km`) + kv('Pessoas a pé', fmt((cs[2] + cs[3] + cs[6]) * A.scale)) + kv('Ônibus rodando / esperando', `${s.busesRunning} / ${fmt(s.waitingBus)} pess.`)
       + kv('Desvios de rota (acum.)', fmt(A.stats.rerouted));
-    this.chart();
+    this.chart(); this.peakStrip();
     const vy = m.vsYesterday(cl.minuteOfDay);
     const d = (a: number, b: number, unit: string, f = 1) => Number.isNaN(a) || Number.isNaN(b) ? '—' : `${a.toFixed(f)}${unit} <small>(ontem ${b.toFixed(f)}${unit}, ${a - b >= 0 ? '+' : ''}${(a - b).toFixed(f)})</small>`;
     $('vsy').innerHTML = `<div class="kv" style="margin-top:4px"><span>Δ últ. 1 h vs ontem</span></div>${kv('Índice de cong.', d(vy.delayNow * 100, vy.delayY * 100, '%'))}${kv('Tempo médio carro', d(vy.tripNow, vy.tripY, ' min'))}`;
@@ -247,6 +247,39 @@ export class UI {
     $('m-cov').innerHTML = [0, 1, 2].map((t) => `<div class="kv"><span>${SERVICE_LABEL[t]}</span><b>${(s.coverage[t] * 100).toFixed(1)}%</b></div><div class="bar"><i style="width:${s.coverage[t] * 100}%"></i></div>`).join('');
     $('budget').innerHTML = kv('Caixa', money(s.balance)) + kv('Receita/dia', money(s.revenueDay)) + kv('Despesa/dia', money(s.expenseDay)) + `<small>R$ ${FISCAL.transferPerCapita}/hab. de transferências + IPTU/ISS (parâmetros ilustrativos)</small>`;
     if (this.state.selectedLink >= 0 && this.tool === 'inspect' && cl.minuteOfDay % 2 === 0 && !document.activeElement?.closest('#road')) this.renderRoad();
+  }
+
+  /** faixa fixa: sparkline do dia (hoje × ontem), marcador de agora e selo de pico */
+  private peakStrip() {
+    const cl = this.sim.engine.clock, m = this.sim.world.metrics;
+    const top = $('top').offsetHeight + 6; $('peak').style.top = top + 'px';
+    const cv = $('spark') as HTMLCanvasElement, c = cv.getContext('2d')!, W = cv.width, H = cv.height;
+    c.clearRect(0, 0, W, H);
+    const cur = m.delayIndex;
+    let max = 0.06;
+    for (const a of [m.delaySeries.today, m.delaySeries.yesterday]) for (const v of a) if (v > max) max = v;
+    if (cur > max) max = cur;
+    const X = (b: number, n: number) => (b / n) * W, Y = (v: number) => H - 4 - (v / max) * (H - 10);
+    c.strokeStyle = '#2a3242'; c.fillStyle = '#8892a6'; c.font = '14px sans-serif'; c.lineWidth = 1;
+    for (let h = 0; h <= 24; h += 6) { const x = X(h, 24); c.beginPath(); c.moveTo(x, 0); c.lineTo(x, H); c.stroke(); if (h < 24) c.fillText(h + 'h', x + 3, 13); }
+    const line = (a: Float32Array, col: string, wd: number, dash: number[]) => {
+      c.strokeStyle = col; c.lineWidth = wd; c.setLineDash(dash); c.beginPath(); let st = false;
+      for (let b = 0; b < a.length; b++) { if (Number.isNaN(a[b])) continue; const x = X(b + 0.5, a.length), y = Y(a[b]); if (!st) { c.moveTo(x, y); st = true; } else c.lineTo(x, y); }
+      c.stroke(); c.setLineDash([]);
+    };
+    line(m.delaySeries.yesterday, '#60708f', 2, [5, 4]);
+    // área do dia atual
+    const t = m.delaySeries.today; c.fillStyle = 'rgba(0,229,255,.18)'; c.beginPath(); c.moveTo(0, H);
+    let last = 0; for (let b = 0; b < t.length; b++) { if (Number.isNaN(t[b])) continue; c.lineTo(X(b + 0.5, t.length), Y(t[b])); last = X(b + 0.5, t.length); }
+    c.lineTo(last, H); c.closePath(); c.fill();
+    line(t, '#00e5ff', 3, []);
+    const xn = (cl.secOfDay / 86400) * W, yn = Y(cur);
+    c.strokeStyle = '#fff'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(xn, 0); c.lineTo(xn, H); c.stroke();
+    c.fillStyle = cur / max > 0.7 ? '#ff5d6c' : '#fff'; c.beginPath(); c.arc(xn, yn, 5, 0, 6.3); c.fill();
+    const ratio = cur / max, el = $('badge');
+    const lvl = ratio > 0.7 && cur > 0.05 ? 'peak' : ratio > 0.4 && cur > 0.03 ? 'busy' : 'free';
+    el.className = lvl;
+    el.innerHTML = (lvl === 'peak' ? 'PICO' : lvl === 'busy' ? 'MOVIMENTO' : 'FLUXO LIVRE') + `<small>cong. ${(cur * 100).toFixed(0)}% · ${fmt(this.sim.world.traffic.carsMoving * this.sim.world.agents.scale / 1.3)} carros</small>`;
   }
 
   private chart() {
