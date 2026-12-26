@@ -24,6 +24,8 @@ export interface RoadsData {
   cls: number[];
   /** 0 = mão dupla; 1 = mão única a→b */
   oneway: number[];
+  /** 1 = pista circular de rotatória (tem a preferência) */
+  round?: number[];
   nameIdx: number[];
   names: string[];
   /** geometria: geomOff[i]..geomOff[i+1] em geom (x,y alternados) */

@@ -47,10 +47,10 @@ export class Renderer {
     this.vp.w = w; this.vp.h = h; this.baseKey = ''; this.lastRoadsT = 0;
   }
 
-  frame(s: RenderState) {
+  frame(s: RenderState, lead = 0) {
     const key = `${this.vp.version}|${s.layer}|${s.coverageType}|${this.w.services.version}|${s.showLots}|${s.showLots && this.vp.k >= 0.3 ? this.store?.version : 0}|${s.showLots && this.vp.k >= 0.8 ? this.lots?.version : 0}|${Math.floor(this.w.clock.day / 5)}`;
     if (key !== this.baseKey) { this.baseKey = key; this.drawBase(s); this.lastRoadsT = 0; }
-    this.drawDynamic(s);
+    this.drawDynamic(s, lead);
   }
 
   // ---------------- base ----------------
@@ -266,7 +266,7 @@ export class Renderer {
   }
 
   // ---------------- dinâmica ----------------
-  private drawDynamic(s: RenderState) {
+  private drawDynamic(s: RenderState, lead: number) {
     const c = this.dctx, vp = this.vp, w = this.w, g = w.graph;
     c.clearRect(0, 0, vp.w, vp.h);
     if (s.layer === 'trafego') {
@@ -282,6 +282,14 @@ export class Renderer {
     for (let l = 0; l < g.nL; l++) if (g.closed[g.linkFwd[l]]) this.strokeLink(c, l, '#ff2d55', 4, [6, 4]);
     if (s.hoverLink >= 0) this.strokeLink(c, s.hoverLink, 'rgba(255,255,255,0.75)', 4);
     if (s.selectedLink >= 0) this.strokeLink(c, s.selectedLink, '#00e5ff', 5);
+    if (vp.k >= 0.5 && s.showAgents) { // semáforos
+      const N = w.traffic.nodes, p: [number, number] = [0, 0], r = Math.min(5, 1.5 + vp.k * 1.5);
+      for (const A of N.approaches) for (const e of A) {
+        const n = g.eTo[e], X0 = vp.toScreenX(g.nodeX[n]), Y0 = vp.toScreenY(g.nodeY[n]); if (X0 < -60 || Y0 < -60 || X0 > vp.w + 60 || Y0 > vp.h + 60) continue;
+        g.pointAt(e, Math.max(g.eLen[e] * 0.5, g.eLen[e] - 10), p);
+        c.fillStyle = ['#ff3b30', '#ffcc00', '#34e06a'][N.light(e, w.clock.t + lead)]; c.beginPath(); c.arc(vp.toScreenX(p[0]), vp.toScreenY(p[1]), r, 0, 6.3); c.fill();
+      }
+    }
     // linhas de ônibus (custom sempre; OSM só no zoom alto ou camada)
     for (const l of w.transit.lines) {
       if (!l.custom) continue;

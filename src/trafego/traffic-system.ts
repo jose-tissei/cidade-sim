@@ -1,37 +1,61 @@
 import type { System, SimContext } from '../core/engine.ts';
 import type { RoadGraph } from '../geo/road-graph.ts';
 import { Router } from './router.ts';
+import { CYCLE_S, gapCapacity, Intersections } from './intersections.ts';
 import type { World } from '../sim/world.ts';
 
 export const VK = { CAR: 0, BUS: 1 } as const;
 /** equivalentes de veículo (PCE) de um ônibus */
 export const BUS_PCE = 2.5;
-const SAT_FLOW = 0.36;    // veículos/s/faixa (1800 veh/h)
-const EDGE_UPDATE_S = 30; // atualização de velocidades/orçamentos (granularidade do modelo mesoscópico)
+const EDGE_UPDATE_S = 30; // atualização de velocidades e capacidades
+const RETIME_S = 300;     // reajuste dos tempos de semáforo
 const TAU_S = 300;        // constante de tempo da média móvel do fluxo
+/** espaço (m) que um carro parado ocupa na faixa */
+export const JAM_M = 7.5;
+/** cabeça da fila barrada por falta de espaço além de FORCE_S se espreme e passa, e a partir daí uma a cada FORCE_EVERY_S.
+ *  Sem isto, filas que se esperam em círculo travam para sempre (na rua, a roda gira porque todos avançam juntos). */
+const FORCE_S = 90, FORCE_EVERY_S = 20;
+/** fluxo de saturação (veículos/s por faixa) com caminho livre: 1800/h em via estruturante, 1500/h em via local */
+const satOf = (cls: number) => (cls <= 4 ? 0.5 : 0.42);
 
 /**
- * Subsistema de TRÁFEGO — mesoscópico por aresta.
- *  - velocidade da aresta = livre × f(fluxo/capacidade) × f(fila)  (BPR-like), recalculada a cada 30 s simulados
- *  - descarga limitada pela capacidade (orçamento de veículos por aresta): gargalos formam FILA → congestionamento emergente
- *  - semáforos simplificados: arestas que terminam em nó semaforizado têm verde efetivo (~45%) e atraso médio no custo
- * Eventos: emite 'vehicle:arrived' / 'vehicle:blocked' / 'vehicle:busEdge'; escuta 'road:changed'.
+ * Subsistema de TRÁFEGO — mesoscópico, com filas que ocupam espaço (modelo de fila espacial).
+ *  - cada trecho tem LOTAÇÃO (faixas × comprimento / 7,5 m): cheio, não recebe ninguém, e a fila recua para o cruzamento anterior (spillback)
+ *  - a saída do trecho é uma FILA por ordem de chegada, liberada pelo semáforo (só no verde), pela preferencial (brechas) ou pela saturação
+ *  - em via com várias faixas, quem tem o destino livre pode passar por até (faixas−1) veículos barrados à frente
+ * Eventos: emite 'vehicle:arrived' / 'vehicle:blocked' / 'vehicle:stuck' / 'vehicle:busEdge'; escuta 'road:changed'.
  */
 export class TrafficSystem implements System<World> {
   readonly name = 'trafego';
   readonly g: RoadGraph;
   readonly router: Router;
+  readonly nodes: Intersections;
   /** custo (s) por aresta p/ roteamento */
   readonly cost: Float32Array;
-  readonly vNow: Float32Array; readonly count: Float32Array; readonly queued: Float32Array;
-  readonly inflow: Float32Array; readonly capRate: Float32Array; private budget: Float32Array; private entered: Float32Array;
-  /** fator de congestionamento (0 livre … 1 parado) por aresta, p/ visualização */
+  /** velocidade percebida no trecho (m/s), já com o atraso além do normal na fila; vRun = velocidade de quem está andando */
+  readonly vNow: Float32Array; readonly vRun: Float32Array;
+  readonly count: Float32Array; readonly queued: Float32Array; readonly storage: Float32Array;
+  /** capacidade média de saída (veículos/s) */
+  readonly inflow: Float32Array; readonly capRate: Float32Array; private entered: Float32Array;
+  /** 0 livre … 1 parado, por aresta: atraso ALÉM da espera normal do cruzamento */
   readonly congestion: Float32Array;
+  /** espera média recente na fila (s) e espera normal, sem congestionamento */
+  readonly wait: Float32Array; private base: Float32Array;
+  /** s que a cabeça da fila está barrada por falta de espaço à frente */
+  readonly spill: Float32Array;
+  private budget: Float32Array; private budgetT: Float64Array; private budget0: Float32Array; private slot: Float32Array;
+  // fila por aresta: lista duplamente ligada de veículos
+  private qHead: Int32Array; private qTail: Int32Array; private qPos: Int32Array; private qEdges: number[] = [];
+  private t = 0; private sinceRetime = 0; private stepNo = 0;
 
   // veículos (SoA com lista livre)
   private cap = 8192;
   vOwner = new Int32Array(this.cap); vKind = new Uint8Array(this.cap); vW = new Float32Array(this.cap); vIdx = new Int32Array(this.cap);
   vOff = new Float32Array(this.cap); vHold = new Float32Array(this.cap); vWait = new Float32Array(this.cap); vAlive = new Uint8Array(this.cap);
+  /** fila: anterior/próximo (-1), instante de chegada, distância (m) até a faixa de retenção; vInQ = está na fila */
+  private vPrev = new Int32Array(this.cap); private vNext = new Int32Array(this.cap); private vSince = new Float64Array(this.cap); private vBack = new Float32Array(this.cap); vInQ = new Uint8Array(this.cap);
+  /** ônibus parado no ponto (baia/faixa de estacionamento): não ocupa a pista */
+  private vBay = new Uint8Array(this.cap); private vStamp = new Int32Array(this.cap);
   vPath: (number[] | null)[] = new Array(this.cap).fill(null);
   private freeList: number[] = [];
   private nextId = 0;
@@ -40,44 +64,51 @@ export class TrafficSystem implements System<World> {
   private sinceUpdate = 0;
   private rot = 0;
   // estatísticas
-  carsMoving = 0; vehiclesMoved = 0; delayRatio = 0;
+  carsMoving = 0; vehiclesMoved = 0;
+  /** média de `congestion` ponderada pelos veículos na rua */
+  delayRatio = 0;
+  /** trechos cuja fila está barrada por falta de espaço à frente; passagens forçadas (acumulado) */
+  spillbacks = 0; forced = 0;
 
   constructor(g: RoadGraph) {
     this.g = g;
-    const nE = g.nE;
-    this.cost = new Float32Array(nE); this.vNow = new Float32Array(nE); this.count = new Float32Array(nE); this.queued = new Float32Array(nE);
-    this.inflow = new Float32Array(nE); this.capRate = new Float32Array(nE); this.budget = new Float32Array(nE); this.entered = new Float32Array(nE);
-    this.congestion = new Float32Array(nE);
+    const nE = g.nE, F = () => new Float32Array(nE);
+    this.cost = F(); this.vNow = g.eVf.slice(); this.vRun = g.eVf.slice(); this.count = F(); this.queued = F(); this.storage = F();
+    this.inflow = F(); this.capRate = F(); this.entered = F(); this.congestion = F(); this.base = F(); this.spill = F();
+    this.budget = F(); this.budget0 = F(); this.slot = F(); this.budgetT = new Float64Array(nE).fill(-1e9);
+    this.qHead = new Int32Array(nE).fill(-1); this.qTail = new Int32Array(nE).fill(-1); this.qPos = new Int32Array(nE).fill(-1);
+    this.nodes = new Intersections(g);
     this.recomputeCapacity();
-    this.vNow.set(g.eVf);
-    this.recomputeCost(true);
+    this.wait = this.base.slice();
+    this.recomputeCost();
     this.router = new Router(g, this.cost);
   }
 
-  /** capacidade de descarga (veh/s) de cada aresta — depende de faixas e do tipo de interseção no fim */
+  /** lotação, capacidade média de saída e espera normal de cada aresta */
   recomputeCapacity() {
-    const g = this.g;
+    const g = this.g, N = this.nodes;
     for (let e = 0; e < g.nE; e++) {
-      const sig = g.nodeSignal[g.eTo[e]];
-      const green = g.eCls[e] === 0 ? 1.0 : sig ? 0.5 : g.eCls[e] >= 5 ? 0.75 : 0.9;
-      this.capRate[e] = Math.max(0.05, g.eLanes[e] * SAT_FLOW * green);
-      if (this.budget[e] === 0) this.budget[e] = this.capRate[e] * 60;
+      const sat = satOf(g.eCls[e]) * g.eLanes[e];
+      this.storage[e] = Math.max(1, (g.eLen[e] * g.eLanes[e]) / JAM_M);
+      if (N.sig[e] >= 0) { const G = N.green(e), r = CYCLE_S - G; this.capRate[e] = (sat * G) / CYCLE_S; this.base[e] = (r * r) / (2 * CYCLE_S); }
+      else if (N.inner[e] || !N.yields(e)) { this.capRate[e] = sat; this.base[e] = 0.5; }
+      else { const c = Math.min(sat, gapCapacity(N.conflicting(e, this.inflow)) * Math.min(2, g.eLanes[e])); this.capRate[e] = c; this.base[e] = Math.min(20, 1 / c); }
     }
   }
 
-  private recomputeCost(initial = false) {
+  private recomputeCost() {
     const g = this.g;
-    for (let e = 0; e < g.nE; e++) {
-      const v = initial ? g.eVf[e] : Math.max(this.vNow[e], 0.7);
-      this.cost[e] = g.eLen[e] / v + (g.nodeSignal[g.eTo[e]] ? 9 : 1.5) + (initial ? 0 : this.queued[e] / this.capRate[e]);
-    }
+    for (let e = 0; e < g.nE; e++) this.cost[e] = g.eLen[e] / this.vRun[e] + Math.max(this.wait[e], this.headWait(e) - this.red(e)) + 1;
   }
+  private red(e: number) { return CYCLE_S - this.nodes.green(e); }
+  /** há quanto tempo (s) o primeiro da fila espera */
+  headWait(e: number) { return this.qHead[e] < 0 ? 0 : this.t - this.vSince[this.qHead[e]]; }
 
   init(ctx: SimContext<World>) {
     ctx.bus.on('road:changed', ({ links, kind }) => {
       if (kind === 'lanes' || kind === 'speed') this.recomputeCapacity();
-      this.recomputeCost(false);
-      for (const l of links) for (const e of [this.g.linkFwd[l], this.g.linkBwd[l]]) if (e >= 0) this.vNow[e] = Math.min(this.vNow[e], this.g.eVf[e]);
+      for (const l of links) for (const e of [this.g.linkFwd[l], this.g.linkBwd[l]]) if (e >= 0) { this.vRun[e] = this.g.eVf[e]; this.vNow[e] = this.g.eVf[e] * (1 - this.congestion[e]); }
+      this.recomputeCost();
       if (kind === 'close') this.flagBlocked(ctx);
     });
   }
@@ -86,7 +117,7 @@ export class TrafficSystem implements System<World> {
     let id: number;
     if (this.freeList.length) id = this.freeList.pop()!;
     else { if (this.nextId >= this.cap) this.grow(); id = this.nextId++; }
-    this.vOwner[id] = owner; this.vKind[id] = kind; this.vW[id] = w; this.vIdx[id] = 0; this.vOff[id] = 0; this.vHold[id] = 0; this.vWait[id] = 0; this.vAlive[id] = 1; this.vPath[id] = path;
+    this.vOwner[id] = owner; this.vKind[id] = kind; this.vW[id] = w; this.vIdx[id] = 0; this.vOff[id] = 0; this.vHold[id] = 0; this.vWait[id] = 0; this.vAlive[id] = 1; this.vInQ[id] = 0; this.vBay[id] = 0; this.vStamp[id] = -1; this.vPath[id] = path;
     this.activePos[id] = this.active.length; this.active.push(id);
     const e = path[0];
     this.count[e] += w; this.entered[e] += w;
@@ -96,7 +127,8 @@ export class TrafficSystem implements System<World> {
 
   removeVehicle(id: number, skipCount = false) {
     if (!this.vAlive[id]) return;
-    if (!skipCount) { const e = this.vPath[id]![this.vIdx[id]]; this.count[e] = Math.max(0, this.count[e] - this.vW[id]); }
+    if (this.vInQ[id]) this.dequeue(id);
+    if (!skipCount && !this.vBay[id]) { const e = this.vPath[id]![this.vIdx[id]]; this.count[e] = Math.max(0, this.count[e] - this.vW[id]); }
     if (this.vKind[id] === VK.CAR) this.carsMoving--;
     this.vAlive[id] = 0; this.vPath[id] = null;
     const pos = this.activePos[id], last = this.active.pop()!;
@@ -121,6 +153,7 @@ export class TrafficSystem implements System<World> {
     const g1 = <T extends { length: number; set(a: ArrayLike<number>): void }>(a: T, C: new (n: number) => T) => { const b = new C(n); b.set(a as any); return b; };
     this.vOwner = g1(this.vOwner, Int32Array); this.vKind = g1(this.vKind, Uint8Array); this.vW = g1(this.vW, Float32Array); this.vIdx = g1(this.vIdx, Int32Array);
     this.vOff = g1(this.vOff, Float32Array); this.vHold = g1(this.vHold, Float32Array); this.vWait = g1(this.vWait, Float32Array); this.vAlive = g1(this.vAlive, Uint8Array);
+    this.vPrev = g1(this.vPrev, Int32Array); this.vNext = g1(this.vNext, Int32Array); this.vSince = g1(this.vSince, Float64Array); this.vBack = g1(this.vBack, Float32Array); this.vInQ = g1(this.vInQ, Uint8Array); this.vBay = g1(this.vBay, Uint8Array); this.vStamp = g1(this.vStamp, Int32Array);
     const ap = new Int32Array(n).fill(-1); ap.set(this.activePos); this.activePos = ap;
     this.vPath.length = n; for (let i = this.cap; i < n; i++) this.vPath[i] = null;
     this.cap = n;
@@ -134,79 +167,134 @@ export class TrafficSystem implements System<World> {
     }
   }
 
+  // ---------------- fila ----------------
+  private enqueue(id: number, e: number) {
+    const tail = this.qTail[e];
+    this.vPrev[id] = tail; this.vNext[id] = -1; this.vInQ[id] = 1; this.vSince[id] = this.t; this.vBack[id] = Math.min(this.g.eLen[e], (this.queued[e] * JAM_M) / this.g.eLanes[e]);
+    if (tail >= 0) this.vNext[tail] = id; else { this.qHead[e] = id; this.qPos[e] = this.qEdges.length; this.qEdges.push(e); }
+    this.qTail[e] = id; this.queued[e] += this.vW[id];
+  }
+  private dequeue(id: number) {
+    const e = this.edgeOf(id), a = this.vPrev[id], b = this.vNext[id];
+    if (a >= 0) this.vNext[a] = b; else this.qHead[e] = b;
+    if (b >= 0) this.vPrev[b] = a; else this.qTail[e] = a;
+    this.vInQ[id] = 0; this.queued[e] = Math.max(0, this.queued[e] - this.vW[id]);
+    if (this.qHead[e] < 0) { this.queued[e] = 0; this.spill[e] = 0; const p = this.qPos[e], last = this.qEdges.pop()!; if (last !== e) { this.qEdges[p] = last; this.qPos[last] = p; } this.qPos[e] = -1; }
+  }
+
+  /** vagas de saída da aresta neste passo. Cada pacote passa se houver saldo > 0 e pode deixá-lo negativo; a dívida é paga nos passos (verdes) seguintes. */
+  private refill(e: number, dt: number) {
+    const last = this.budgetT[e]; if (last === this.t) return;
+    this.budgetT[e] = this.t;
+    const N = this.nodes, sig = N.sig[e] >= 0, rate = sig ? satOf(this.g.eCls[e]) * this.g.eLanes[e] : this.capRate[e];
+    let b = this.budget[e];
+    if (b < 0) { const gap = this.t - last - dt; if (gap > 0) b += rate * (sig ? (gap >= CYCLE_S ? Infinity : N.greenIn(e, last + dt, gap)) : gap); }
+    const slot = sig ? N.greenIn(e, this.t, dt) : dt;
+    this.slot[e] = slot; this.budget[e] = this.budget0[e] = Math.min(b, 0) + rate * slot;
+  }
+  private pay(e: number, w: number) { this.budget[e] -= w; this.vehiclesMoved++; }
+  private hop(id: number, e: number, nx: number) { const w = this.vW[id]; this.count[e] = Math.max(0, this.count[e] - w); this.count[nx] += w; this.entered[nx] += w; }
+
   update(dt: number, ctx: SimContext<World>) {
-    this.sinceUpdate += dt;
-    if (this.sinceUpdate >= EDGE_UPDATE_S) { this.updateEdges(this.sinceUpdate); this.sinceUpdate = 0; }
+    this.t = ctx.clock?.t ?? this.t + dt; this.stepNo++;
+    if ((this.sinceUpdate += dt) >= EDGE_UPDATE_S) { this.updateEdges(this.sinceUpdate); this.sinceUpdate = 0; }
+    this.discharge(dt, ctx);
     this.moveVehicles(dt, ctx);
   }
 
   private updateEdges(dt: number) {
-    const g = this.g, nE = g.nE, k = 1 - Math.exp(-dt / TAU_S);
-    for (let e = 0; e < nE; e++) {
-      const cap = this.capRate[e];
-      const maxB = Math.max(cap * 90, 12);
-      const b = this.budget[e] + cap * dt;
-      this.budget[e] = b > maxB ? maxB : b;
-      const ent = this.entered[e];
-      this.inflow[e] += ((ent * 3600) / dt - this.inflow[e]) * k;
-      this.entered[e] = 0;
-      const vf = g.eVf[e];
-      const xf = this.inflow[e] / (cap * 3600);
-      // fila: veículos aguardando no fim da aresta × 7,5 m / faixas, relativo ao comprimento
-      const xq = (this.queued[e] * 7.5) / (g.eLanes[e] * g.eLen[e]);
-      let f = 1 / (1 + 0.6 * xf * xf * xf) / (1 + 3 * xq);
-      if (f < 0.04) f = 0.04;
-      this.vNow[e] = vf * f;
-      this.congestion[e] = 1 - f;
+    const g = this.g, nE = g.nE, k = 1 - Math.exp(-dt / TAU_S), kw = 1 - Math.exp(-dt / 600);
+    for (let e = 0; e < nE; e++) { this.inflow[e] += ((this.entered[e] * 3600) / dt - this.inflow[e]) * k; this.entered[e] = 0; }
+    if ((this.sinceRetime += dt) >= RETIME_S) { // a demanda inclui dissolver a fila atual em 10 min
+      this.sinceRetime = 0; this.nodes.retime((e) => this.inflow[e] / 3600 + this.queued[e] / 600, (e) => satOf(g.eCls[e]) * g.eLanes[e]);
     }
-    this.recomputeCost(false);
+    this.recomputeCapacity();
+    for (let e = 0; e < nE; e++) {
+      const vf = g.eVf[e];
+      if (this.qHead[e] < 0) this.wait[e] += (this.base[e] - this.wait[e]) * kw; // sem fila, esquece aos poucos
+      // andando: velocidade cai com a densidade dos que rodam (fluxo / velocidade livre, sobre a densidade de fila)
+      this.vRun[e] = vf * Math.max(0.35, 1 - (this.inflow[e] / 3600 / vf) * (JAM_M / g.eLanes[e]));
+      const extra = Math.max(0, this.wait[e] - 1.25 * this.base[e] - 5, this.headWait(e) - this.red(e) - 15);
+      const free = Math.max(g.eLen[e], 200) / vf, f = (free / (free + extra)) * (this.vRun[e] / vf);
+      this.congestion[e] = 1 - f; this.vNow[e] = vf * f;
+    }
+    this.recomputeCost();
+  }
+
+  /** libera as filas: ordem de chegada, com saldo de saída e espaço no trecho seguinte */
+  private discharge(dt: number, ctx: SimContext<World>) {
+    const g = this.g, Q = this.qEdges.slice(), n = Q.length, r = n ? (this.stepNo * 7919) % n : 0;
+    let spilled = 0;
+    for (let i = 0; i < n; i++) {
+      const e = Q[(i + r) % n]; this.refill(e, dt);
+      let id = this.qHead[e], skipped = 0, passed = false;
+      while (id >= 0 && this.budget[e] > 0 && skipped < g.eLanes[e]) {
+        const next = this.vNext[id], path = this.vPath[id]!, idx = this.vIdx[id];
+        if (idx === path.length - 1) { this.dequeue(id); id = next; continue; } // rota refeita termina aqui
+        const nx = path[idx + 1];
+        if (g.closed[nx]) { this.dequeue(id); this.blocked.push(id); this.vStamp[id] = this.stepNo; id = next; continue; }
+        const room = this.count[nx] < this.storage[nx];
+        if (!room && !(skipped === 0 && this.spill[e] >= FORCE_S)) { skipped++; id = next; continue; }
+        const squeeze = !room; if (squeeze) this.forced++;
+        const left = this.slot[e] * Math.max(0, Math.min(1, this.budget[e] / this.budget0[e]));
+        this.wait[e] += (this.t - this.vSince[id] - this.wait[e]) * 0.12;
+        this.dequeue(id); this.pay(e, this.vW[id]); this.hop(id, e, nx);
+        this.vIdx[id] = idx + 1; this.vOff[id] = 0; this.vWait[id] = 0; this.vStamp[id] = this.stepNo; const jam = this.spill[e]; this.spill[e] = 0;
+        this.advance(id, left, dt, ctx); // anda já, para desocupar trechos curtos antes do próximo da fila
+        passed = true;
+        if (squeeze) { if (this.qHead[e] >= 0) this.spill[e] = jam - FORCE_EVERY_S; break; }
+        id = next;
+      }
+      if (this.qHead[e] >= 0 && !passed && skipped) { this.spill[e] += dt; }
+      if (this.spill[e] > 0) spilled++;
+    }
+    this.spillbacks = spilled;
+  }
+
+  /** anda até `rem` s, atravessando quantos trechos couberem, até o destino, um ponto de ônibus ou o fim de uma fila */
+  private advance(id: number, rem: number, dt: number, ctx: SimContext<World>) {
+    const g = this.g, path = this.vPath[id]!, w = this.vW[id], isBus = this.vKind[id] === VK.BUS;
+    if (this.vHold[id] > 0) { const h = Math.min(rem, this.vHold[id]); this.vHold[id] -= h; rem -= h; }
+    if (rem <= 0) return;
+    let idx = this.vIdx[id], off = this.vOff[id];
+    if (this.vBay[id]) { this.vBay[id] = 0; this.count[path[idx]] += w; } // volta para a pista
+    for (let guard = 0; guard < 64; guard++) {
+      const e = path[idx], len = g.eLen[e];
+      if (off < len) {
+        const v = this.vRun[e] * (isBus ? 0.85 : 1), adv = v * rem;
+        if (off + adv < len) { off += adv; break; }
+        rem -= (len - off) / v; off = len;
+      }
+      // fim da aresta
+      if (isBus) { // paradas: o sistema de transporte decide pausar
+        ctx.bus.emit('vehicle:busEdge', { vehicle: id, pathIdx: idx });
+        if (this.vHold[id] > 0) { this.vBay[id] = 1; this.count[e] = Math.max(0, this.count[e] - w); break; }
+      }
+      if (idx === path.length - 1) { this.count[e] = Math.max(0, this.count[e] - w); this.done.push(id); break; }
+      const nx = path[idx + 1];
+      if (g.closed[nx]) { this.blocked.push(id); break; }
+      this.refill(e, dt);
+      if (this.qHead[e] >= 0 || this.budget[e] <= 0 || this.count[nx] >= this.storage[nx]) { this.vIdx[id] = idx; this.enqueue(id, e); break; }
+      this.wait[e] -= this.wait[e] * 0.12;
+      this.pay(e, w); this.hop(id, e, nx); idx++; off = 0; this.vWait[id] = 0;
+    }
+    this.vIdx[id] = idx; this.vOff[id] = off;
   }
 
   private moveVehicles(dt: number, ctx: SimContext<World>) {
-    const g = this.g, A = this.active, nA = A.length;
-    this.queued.fill(0);
-    let sumW = 0, sumWvf = 0;
+    const g = this.g, A = this.active, nA = A.length; // `done` guarda quem chegou; só sai da lista no fim do passo
+    let sumW = 0, sumC = 0;
     const start = nA ? this.rot++ % nA : 0;
     for (let q = 0; q < nA; q++) {
       const id = A[(start + q) % nA];
       if (!this.vAlive[id]) continue;
-      const path = this.vPath[id]!, w = this.vW[id];
-      let rem = dt;
-      if (this.vHold[id] > 0) { const h = Math.min(rem, this.vHold[id]); this.vHold[id] -= h; rem -= h; if (rem <= 0) continue; }
-      const isBus = this.vKind[id] === VK.BUS;
-      let idx = this.vIdx[id], off = this.vOff[id];
-      for (let guard = 0; guard < 64; guard++) {
-        const e = path[idx];
-        const len = g.eLen[e];
-        if (off < len) {
-          const v = this.vNow[e] * (isBus ? 0.85 : 1);
-          sumW += w; sumWvf += w * (this.vNow[e] / g.eVf[e]);
-          const adv = v * rem;
-          if (off + adv < len) { off += adv; rem = 0; break; }
-          rem -= (len - off) / v; off = len;
-        }
-        // fim da aresta
-        if (isBus) { // paradas: o sistema de transporte decide pausar
-          ctx.bus.emit('vehicle:busEdge', { vehicle: id, pathIdx: idx });
-          if (this.vHold[id] > 0) { this.vIdx[id] = idx; this.vOff[id] = off; rem = 0; break; }
-        }
-        if (idx === path.length - 1) { this.vIdx[id] = idx; this.vOff[id] = off; this.count[e] = Math.max(0, this.count[e] - w); this.done.push(id); rem = -1; break; }
-        const nx = path[idx + 1];
-        if (g.closed[nx]) { this.queued[e] += w; this.blocked.push(id); rem = 0; break; }
-        const need = isBus ? BUS_PCE : w;
-        if (this.budget[e] >= need) {
-          this.budget[e] -= need;
-          this.count[e] = Math.max(0, this.count[e] - w); this.count[nx] += w; this.entered[nx] += w;
-          idx++; off = 0; this.vehiclesMoved++; this.vWait[id] = 0;
-        } else {
-          this.queued[e] += w; rem = 0;
-          if (!isBus && (this.vWait[id] += dt) > 200) { this.vWait[id] = -400; this.stuck.push(id); } // espera longa → reavalia rota
-          break;
-        }
-      }
-      if (rem >= 0) { this.vIdx[id] = idx; this.vOff[id] = off; }
+      const w = this.vW[id], isBus = this.vKind[id] === VK.BUS;
+      sumW += w; sumC += w * this.congestion[this.edgeOf(id)];
+      if (this.vInQ[id]) { if (!isBus && (this.vWait[id] += dt) > 200) { this.vWait[id] = -400; this.stuck.push(id); } continue; } // espera longa → reavalia rota
+      if (this.vStamp[id] !== this.stepNo) this.advance(id, dt, dt, ctx); // quem saiu da fila já andou neste passo
     }
-    this.delayRatio = sumW ? 1 - sumWvf / sumW : 0;
+    this.delayRatio = sumW ? sumC / sumW : 0;
+    for (const e of this.qEdges) { let m = 0; const L = g.eLen[e], k = JAM_M / g.eLanes[e]; for (let id = this.qHead[e]; id >= 0; id = this.vNext[id]) { this.vBack[id] = Math.min(L, m); m += this.vW[id] * k; } }
     for (const id of this.done) { const owner = this.vOwner[id], kind = this.vKind[id]; this.removeVehicle(id, true); ctx.bus.emit('vehicle:arrived', { vehicle: id, owner, kind }); }
     this.done.length = 0;
     for (const id of this.blocked) if (this.vAlive[id]) ctx.bus.emit('vehicle:blocked', { vehicle: id, owner: this.vOwner[id], kind: this.vKind[id] });
@@ -217,18 +305,27 @@ export class TrafficSystem implements System<World> {
   private stuck: number[] = [];
   private done: number[] = []; private blocked: number[] = [];
 
-  /** (x,y) do veículo */
-  /** pose para render: posição extrapolada `lead` s à frente do último passo, com direção unitária e se está parado na fila */
-  pose(id: number, lead: number, out: { x: number; y: number; dx: number; dy: number; e: number; queued: boolean }) {
-    const e = this.vPath[id]![this.vIdx[id]], len = this.g.eLen[e], off = this.vOff[id];
-    const d = Math.min(len, off + Math.max(0, lead - this.vHold[id]) * this.vNow[e]);
+  /** distância (m) do início da aresta em que o veículo aparece, já parado atrás de quem está na fila */
+  private shown(id: number, lead: number) {
+    const e = this.edgeOf(id), len = this.g.eLen[e];
+    if (this.vInQ[id]) return Math.max(0, len - this.vBack[id]);
+    if (this.vOff[id] >= len) return len;
+    return Math.min(this.vOff[id] + Math.max(0, lead - this.vHold[id]) * this.vRun[e], Math.max(this.vOff[id], len - (this.queued[e] * JAM_M) / this.g.eLanes[e]));
+  }
+
+  /** pose para render: extrapolada `lead` s à frente do último passo e recuada `back` m (carros do mesmo pacote), com direção unitária. false = ainda não entrou na via */
+  pose(id: number, lead: number, out: { x: number; y: number; dx: number; dy: number; e: number; queued: boolean }, back = 0): boolean {
+    let i = this.vIdx[id], d = this.shown(id, lead) - back; const path = this.vPath[id]!;
+    while (d < 0) { if (--i < 0) return false; d += this.g.eLen[path[i]]; }
+    const e = path[i], len = this.g.eLen[e];
     const a = this.pa, b = this.pb, s = Math.min(4, len / 2), d0 = Math.min(d, len - s);
     this.g.pointAt(e, d, a); out.x = a[0]; out.y = a[1];
     this.g.pointAt(e, d0, a); this.g.pointAt(e, d0 + s, b);
     const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
-    out.dx = (b[0] - a[0]) / L; out.dy = (b[1] - a[1]) / L; out.e = e; out.queued = off >= len;
+    out.dx = (b[0] - a[0]) / L; out.dy = (b[1] - a[1]) / L; out.e = e; out.queued = this.vInQ[id] === 1;
+    return true;
   }
   private pa: [number, number] = [0, 0]; private pb: [number, number] = [0, 0];
 
-  position(id: number, out: [number, number]) { this.g.pointAt(this.vPath[id]![this.vIdx[id]], this.vOff[id], out); }
+  position(id: number, out: [number, number]) { this.g.pointAt(this.edgeOf(id), this.shown(id, 0), out); }
 }

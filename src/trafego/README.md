@@ -1,6 +1,15 @@
-# trafego — roteamento e fluxo mesoscópico
-**Responsabilidade:** `Router` (A* em heap binário, custo = tempo + semáforo + fila/capacidade; ruído opcional por viagem; Dijkstra multi-fonte) e `TrafficSystem`.
-**Modelo:** por aresta: fluxo médio (EMA 5 min) / capacidade → fator tipo BPR; fila no fim da aresta (descarga limitada por *orçamento de veículos* = capacidade × tempo; verde efetivo ≈50% em nós semaforizados) → congestionamento **emergente** em gargalos. Veículos avançam pelo trajeto à velocidade corrente. Ônibus = 2,5 PCE.
-**Eventos emitidos:** `vehicle:arrived|blocked|stuck|busEdge`. **Escuta:** `road:changed` (recalcula capacidade/custos e sinaliza veículos com via fechada à frente).
-**Visualização:** `congestion[e]` (0 livre … 1 parado), `vNow`, `inflow`.
-**Limites:** sem *spillback* entre arestas, sem conversões/fases reais de semáforo, FIFO aproximado.
+# trafego — roteamento, filas e cruzamentos
+**Arquivos:** `router.ts` (A*, custo = tempo andando + espera na fila), `intersections.ts` (semáforos e preferenciais), `traffic-system.ts` (veículos e filas).
+
+**Fila espacial.** Cada trecho tem lotação (faixas × comprimento ÷ 7,5 m). Cheio, não recebe ninguém: quem vem atrás fica parado e a fila **recua para o cruzamento anterior** (*spillback*). A saída é por ordem de chegada; com várias faixas, quem tem o destino livre passa por até (faixas − 1) pacotes barrados. Fila barrada por mais de 90 s se espreme e passa, um pacote a cada 20 s, para que filas em círculo não travem para sempre.
+
+**Semáforos.** Nós `highway=traffic_signals` do OSM a até 45 m viram um só cruzamento com 2 fases (eixo principal × transversal), amarelo de 3 s e vermelho geral de 2 s. Ciclo de 90 s, verde repartido pela demanda (Webster, reajuste a cada 5 min, mínimo 15 s) e defasagem para onda verde num sentido. **Os tempos são estimados:** não há plano semafórico público usado aqui.
+
+**Sem semáforo.** Preferência por hierarquia: pista de rotatória > classe da via. Quem cede tem capacidade por aceitação de brechas (forma do HCM: brecha crítica 6 s, seguimento 3,3 s).
+
+**Saturação:** 1.800 veículos/h por faixa em via estruturante e 1.500 em via local. Ônibus = 2,5 carros; no ponto, sai da pista (baia).
+
+**Saídas:** `congestion[e]` (0 livre … 1 parado: só o atraso ALÉM da espera normal do cruzamento), `vNow`, `queued`, `storage`, `spill`, `spillbacks`, `forced`.
+**Eventos emitidos:** `vehicle:arrived|blocked|stuck|busEdge`. **Escuta:** `road:changed`.
+**Diagnóstico:** `npx tsx scripts/diag-transito.ts 8` lista as maiores filas às 8h.
+**Limites:** sem conversão à esquerda com conflito, sem faixas por movimento, sem proibições de conversão do OSM, sem estacionamento; a fila anda em passos de 10 s; carros viajam em pacotes de `escala ÷ 1,3`; não calibrado com contagens reais.

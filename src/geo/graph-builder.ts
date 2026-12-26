@@ -59,7 +59,7 @@ export function buildRoadGraph(ways: OsmWay[], proj: Projection, signalsLonLat: 
     return id;
   };
 
-  interface Link { a: number; b: number; pts: number[]; len: number; lanes: number; speed: number; cls: number; oneway: number; name: string }
+  interface Link { a: number; b: number; pts: number[]; len: number; lanes: number; speed: number; cls: number; oneway: number; round: number; name: string }
   const links: Link[] = [];
   for (const w of usable) {
     const t = w.tags!;
@@ -103,7 +103,7 @@ export function buildRoadGraph(ways: OsmWay[], proj: Projection, signalsLonLat: 
       for (let k = 2; k < pts.length; k += 2) len += Math.hypot(pts[k] - pts[k - 2], pts[k + 1] - pts[k - 1]);
       const a = getNode(seg[0]), b = getNode(seg[seg.length - 1]);
       if (len < 1 || (a === b && len < 40)) continue;
-      links.push({ a, b, pts: simplifyLine(pts, 1.5), len, lanes, speed, cls, oneway, name: t.name ?? t.ref ?? '' });
+      links.push({ a, b, pts: simplifyLine(pts, 1.5), len, lanes, speed, cls, oneway, round: t.junction === 'roundabout' || t.junction === 'circular' ? 1 : 0, name: t.name ?? t.ref ?? '' });
       q.byClass[cn].km += len / 1000;
     }
   }
@@ -152,12 +152,12 @@ export function buildRoadGraph(ways: OsmWay[], proj: Projection, signalsLonLat: 
 
   // --- compacta nós ---
   const remap = new Int32Array(N).fill(-1);
-  const R: RoadsData = { nodeX: [], nodeY: [], nodeSignal: [], a: [], b: [], len: [], lanes: [], speed: [], cls: [], oneway: [], nameIdx: [], names: [], geomOff: [0], geom: [] };
+  const R: RoadsData = { nodeX: [], nodeY: [], nodeSignal: [], a: [], b: [], len: [], lanes: [], speed: [], cls: [], oneway: [], round: [], nameIdx: [], names: [], geomOff: [0], geom: [] };
   const nameMap = new Map<string, number>();
   const r1 = (v: number) => Math.round(v * 10) / 10;
   for (const l of kept) {
     for (const n of [l.a, l.b]) if (remap[n] < 0) { remap[n] = R.nodeX.length; R.nodeX.push(r1(nodeX[n])); R.nodeY.push(r1(nodeY[n])); R.nodeSignal.push(0); }
-    R.a.push(remap[l.a]); R.b.push(remap[l.b]); R.len.push(r1(l.len)); R.lanes.push(l.lanes); R.speed.push(Math.round(l.speed)); R.cls.push(l.cls); R.oneway.push(l.oneway);
+    R.a.push(remap[l.a]); R.b.push(remap[l.b]); R.len.push(r1(l.len)); R.lanes.push(l.lanes); R.speed.push(Math.round(l.speed)); R.cls.push(l.cls); R.oneway.push(l.oneway); R.round!.push(l.round);
     let ni = -1;
     if (l.name) { ni = nameMap.get(l.name) ?? -1; if (ni < 0) { ni = R.names.length; R.names.push(l.name); nameMap.set(l.name, ni); } }
     R.nameIdx.push(ni);

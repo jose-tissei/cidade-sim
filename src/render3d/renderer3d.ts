@@ -3,7 +3,7 @@ import type { World } from '../sim/world.ts';
 import { ramp, type RenderState } from '../render/renderer.ts';
 import { Viewport } from '../render/viewport.ts';
 import { buildingAt, type BuildingCell, type BuildingStore } from '../predios/store.ts';
-import { VK } from '../trafego/traffic-system.ts';
+import { JAM_M, VK } from '../trafego/traffic-system.ts';
 import { buildCellGeometry, buildingMaterial, cathedral, type ColorMode } from './buildings-mesh.ts';
 import { flatMat, LANE, linkWidth, polysGeometry, ribbon, RoadMesh } from './ground.ts';
 
@@ -29,7 +29,7 @@ export class Renderer3D {
   private treeGeo = treeGeometry(MOBILE ? 0 : 1); private treeMat = new THREE.MeshLambertMaterial({ vertexColors: true });
   private overlay = new THREE.Group(); private overlayKey = ''; private sectors: THREE.Mesh | null = null; private sectorsKey = '';
   private lotObjs = new Map<string, LotObj>(); private lotFill = flatMat({ color: '#9a9672' }); private lotLine = new THREE.LineBasicMaterial({ color: '#6f6955', transparent: true, opacity: 0.75, depthWrite: false });
-  private shadowKey = ''; private world!: World; private ray = new THREE.Raycaster(); private queue: Uint16Array = new Uint16Array(0);
+  private shadowKey = ''; private world!: World; private ray = new THREE.Raycaster(); private poles: { e: number; x: number; y: number; dx: number; dy: number }[] = []; private lights: THREE.InstancedMesh;
   private statics: THREE.Object3D[] = []; private selected: { cell: BuildingCell; b: number } | null = null;
 
   constructor(readonly canvas: HTMLCanvasElement, private vp: Viewport, private store: BuildingStore, private lots: BuildingStore) {
@@ -41,7 +41,8 @@ export class Renderer3D {
     this.cars = inst(carGeometry(), 16000); this.buses = inst(boxes([[11.5, 2.9, 2.5, 0, 1.75, 0, '#ffffff'], [11.55, 0.95, 2.55, 0, 2.1, 0, '#26303a']]), 1500);
     this.people = inst(boxes([[0.4, 1.15, 0.5, 0, 0.75, 0, '#ffffff'], [0.32, 0.34, 0.32, 0, 1.55, 0, '#b98a68']]), 16000);
     this.pins = inst(pinGeometry(), 2000);
-    this.scene.add(this.sun, this.sun.target, this.hemi, this.cars, this.buses, this.people, this.pins, this.overlay);
+    this.lights = inst(lightGeometry(), 1500); (this.lights.material as THREE.Material).dispose(); this.lights.material = new THREE.MeshBasicMaterial({ vertexColors: true });
+    this.scene.add(this.sun, this.sun.target, this.hemi, this.cars, this.buses, this.people, this.pins, this.lights, this.overlay);
   }
 
   bind(w: World) {
@@ -58,7 +59,13 @@ export class Renderer3D {
     // ordem: zonas amplas embaixo, mata e água por cima
     flat(polysGeometry(L.ring, L.off, ids, (i) => new THREE.Color(cols[pick(L.kind[i])][1])), -80);
     this.roads = new RoadMesh(w); this.scene.add(this.roads.mesh); this.statics.push(this.roads.mesh); this.roadsT = 0;
-    this.queue = new Uint16Array(w.graph.nE);
+    // semáforo na faixa de retenção, à direita de quem chega
+    const p: [number, number] = [0, 0], q: [number, number] = [0, 0]; this.poles = [];
+    for (const A of w.traffic.nodes.approaches) for (const e of A) {
+      const G = w.graph, L = G.eLen[e], at = Math.max(L * 0.5, L - 9); G.pointAt(e, at, p); G.pointAt(e, Math.max(0, at - 4), q);
+      const d = Math.hypot(p[0] - q[0], p[1] - q[1]) || 1, dx = (p[0] - q[0]) / d, dy = (p[1] - q[1]) / d, off = linkWidth(w, G.eLink[e]) / 2 + 0.7;
+      this.poles.push({ e, x: p[0] + dy * off, y: p[1] - dx * off, dx, dy });
+    }
     const cs = this.store.index?.cell ?? 1000, g = w.graph;
     for (let l = 0; l < g.nL; l++) {
       if (g.data.cls[l] < 1) continue;
@@ -212,23 +219,27 @@ export class Renderer3D {
 
   private moving(s: RenderState, lead: number) {
     const { world: w, vp } = this, T = w.traffic, g = w.graph, R = this.radius * 1.4 + 400, R2 = R * R;
-    this.cars.count = this.buses.count = this.people.count = this.pins.count = 0;
+    this.cars.count = this.buses.count = this.people.count = this.pins.count = this.lights.count = 0;
     // tamanho mínimo em pixels: longe, os veículos crescem para continuar visíveis
     const px = (m: number, min: number) => Math.max(1, Math.min(14, min / (m * vp.k)));
     const night = this.uni.uNight.value; (this.cars.material as THREE.MeshLambertMaterial).emissive.setRGB(0.5 * night + 0.12, 0.42 * night + 0.09, 0.25 * night); (this.buses.material as THREE.MeshLambertMaterial).emissive.setRGB(0.4 * night, 0.1 * night, 0.3 * night); (this.people.material as THREE.MeshLambertMaterial).emissive.setRGB(0.1 * night, 0.3 * night, 0.35 * night);
     if (s.showAgents) {
-      const sc = px(4.4, 9), hot = Math.min(1, (sc - 1) / 2.5), mix = (v: number, t: number) => v + (t - v) * hot, sb = px(11.5, 14), sp = px(1.7, 5), q = this.queue, o = { x: 0, y: 0, dx: 0, dy: 0, e: 0, queued: false }; q.fill(0);
+      const sc = px(4.4, 9), hot = Math.min(1, (sc - 1) / 2.5), mix = (v: number, t: number) => v + (t - v) * hot, sb = px(11.5, 14), sp = px(1.7, 5), o = { x: 0, y: 0, dx: 0, dy: 0, e: 0, queued: false }, SIG = [[1, 0.06, 0.04], [1, 0.72, 0], [0.05, 0.95, 0.3]];
+      if (vp.k > 0.35) for (const l of this.poles) { const ex = l.x - vp.cx, ey = l.y - vp.cy; if (ex * ex + ey * ey > R2) continue; const c = SIG[T.nodes.light(l.e, w.clock.t + lead)]; this.put(this.lights, l.x, l.y, l.dx, l.dy, px(0.9, 7), c[0], c[1], c[2]); }
       for (const id of T.active) {
-        T.pose(id, lead, o);
-        const bus = T.vKind[id] === VK.BUS, lanes = g.eLanes[o.e], n = o.queued || T.vHold[id] > 0 ? q[o.e]++ : 0;
-        const ex = o.x - vp.cx, ey = o.y - vp.cy; if (ex * ex + ey * ey > R2) continue;
-        // fila: cada parado recua 7 m por posição, espalhado pelas faixas; e trafega pela direita
-        const lane = bus ? lanes - 1 : o.queued ? n % lanes : id % lanes, two = g.linkBwd[g.eLink[o.e]] >= 0, lat = two ? (lane + 0.5) * LANE : (lane + 0.5 - lanes / 2) * LANE;
-        const back = o.queued ? Math.min(g.eLen[o.e] * 0.9, Math.floor(n / lanes) * 7 + 5) : 0;
-        const x = o.x + o.dy * lat - o.dx * back, y = o.y - o.dx * lat - o.dy * back;
-        if (bus) this.put(this.buses, x, y, o.dx, o.dy, sb, 0.9, 0.12, 0.45);
-        else { // de longe todos puxam para amarelo vivo, para o fluxo saltar aos olhos; de perto, cores de carro
-          const h = hash(id), v = h < 0.4 ? 0.85 : h < 0.6 ? 0.4 : h < 0.78 ? 0.06 : -1, c = v >= 0 ? [v, v, v] : h < 0.9 ? [0.55, 0.03, 0.03] : [0.05, 0.16, 0.45];
+        const bus = T.vKind[id] === VK.BUS;
+        // cada agente vale vários carros (escala / ocupação): desenha o pelotão inteiro, que na fila ocupa o espaço que o modelo reservou
+        const n = bus ? 1 : Math.max(1, Math.round(T.vW[id] / sc)), h = hash(id), step = (T.vInQ[id] ? JAM_M : 13 + h * 6) * (bus ? 1 : sc);
+        for (let j = 0; j < n; j++) {
+          const lanes = g.eLanes[T.edgeOf(id)];
+          if (!T.pose(id, lead, o, Math.floor(j / lanes) * step)) break;
+          const ex = o.x - vp.cx, ey = o.y - vp.cy; if (ex * ex + ey * ey > R2) break;
+          // trafega pela direita, cada um na sua faixa
+          const ln = g.eLanes[o.e], lane = bus ? ln - 1 : (id + j) % ln, two = g.linkBwd[g.eLink[o.e]] >= 0, lat = (two ? (lane + 0.5) * LANE : (lane + 0.5 - ln / 2) * LANE) + (T.vHold[id] > 0 && bus ? 2 : 0);
+          const stop = o.queued ? 9 : 0, x = o.x + o.dy * lat - o.dx * stop, y = o.y - o.dx * lat - o.dy * stop; // faixa de retenção antes do cruzamento
+          if (bus) { this.put(this.buses, x, y, o.dx, o.dy, sb, 0.9, 0.12, 0.45); break; }
+          // de longe todos puxam para amarelo vivo, para o fluxo saltar aos olhos; de perto, cores de carro
+          const hj = hash(id * 7 + j), v = hj < 0.4 ? 0.85 : hj < 0.6 ? 0.4 : hj < 0.78 ? 0.06 : -1, c = v >= 0 ? [v, v, v] : hj < 0.9 ? [0.55, 0.03, 0.03] : [0.05, 0.16, 0.45];
           this.put(this.cars, x, y, o.dx, o.dy, sc, mix(c[0], 1), mix(c[1], 0.78), mix(c[2], 0.04));
         }
       }
@@ -239,7 +250,7 @@ export class Renderer3D {
     }
     const F = w.city.facilities, sf = Math.max(1, Math.min(8, 1.1 / vp.k)), PC = [[0.07, 0.36, 1], [1, 0.1, 0.15], [0.2, 0.65, 0.2], [1, 0.6, 0.1]];
     if (vp.k > 0.1) for (let i = 0; i < F.x.length; i++) { const ex = F.x[i] - vp.cx, ey = F.y[i] - vp.cy; if (ex * ex + ey * ey > R2 || (s.layer === 'cobertura' && F.type[i] !== s.coverageType)) continue; const c = PC[F.type[i]]; this.put(this.pins, F.x[i], F.y[i], 1, 0, F.source[i] === 'player' ? sf * 1.8 : sf, c[0], c[1], c[2]); }
-    for (const m of [this.cars, this.buses, this.people, this.pins]) { m.visible = m.count > 0; if (!m.count) continue; for (const [a, k] of [[m.instanceMatrix, 16], [m.instanceColor!, 3]] as [THREE.InstancedBufferAttribute, number][]) { a.clearUpdateRanges(); a.addUpdateRange(0, m.count * k); a.needsUpdate = true; } }
+    for (const m of [this.cars, this.buses, this.people, this.pins, this.lights]) { m.visible = m.count > 0; if (!m.count) continue; for (const [a, k] of [[m.instanceMatrix, 16], [m.instanceColor!, 3]] as [THREE.InstancedBufferAttribute, number][]) { a.clearUpdateRanges(); a.addUpdateRange(0, m.count * k); a.needsUpdate = true; } }
   }
 
   /** coropleto por setor nas camadas não-tráfego */
@@ -281,5 +292,7 @@ function merge(parts: [THREE.BufferGeometry, string][]): THREE.BufferGeometry {
 }
 const boxes = (b: Box[]) => merge(b.map(([l, h, w, x, y, z, c]) => [new THREE.BoxGeometry(l, h, w).translate(x, y, z), c]));
 const carGeometry = () => boxes([[4.3, 0.75, 1.8, 0, 0.62, 0, '#ffffff'], [2.3, 0.6, 1.6, -0.2, 1.28, 0, '#3a4550'], [2.0, 0.06, 1.5, -0.2, 1.61, 0, '#ffffff']]);
+/** poste escuro com foco que recebe a cor do estado (cor da instância) */
+const lightGeometry = () => merge([[new THREE.CylinderGeometry(0.09, 0.09, 4.4, 5).translate(0, 2.2, 0), '#1c1f24'], [new THREE.SphereGeometry(0.55, 10, 8).translate(0, 4.7, 0), '#ffffff']]);
 const pinGeometry = () => merge([[new THREE.CylinderGeometry(0.35, 0.35, 14, 6).translate(0, 7, 0), '#dddddd'], [new THREE.SphereGeometry(2.4, 12, 8).translate(0, 15.5, 0), '#ffffff']]);
 const treeGeometry = (d: number) => merge([[new THREE.CylinderGeometry(0.18, 0.28, 3, 5).translate(0, 1.5, 0), '#6a5540'], [new THREE.IcosahedronGeometry(2.7, d).scale(1, 0.8, 1).translate(0, 4.7, 0), '#5f8442'], [new THREE.IcosahedronGeometry(1.8, d).translate(1.1, 5.9, 0.5), '#6d934c']]);

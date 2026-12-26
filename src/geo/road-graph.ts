@@ -6,7 +6,7 @@ export class RoadGraph {
   readonly nN: number; readonly nE: number; readonly nL: number;
   readonly nodeX: Float32Array; readonly nodeY: Float32Array; readonly nodeSignal: Uint8Array;
   readonly eFrom: Int32Array; readonly eTo: Int32Array; readonly eLen: Float32Array;
-  readonly eLanes: Uint8Array; readonly eCls: Uint8Array; readonly eLink: Int32Array; readonly eRev: Uint8Array;
+  readonly eLanes: Uint8Array; readonly eCls: Uint8Array; readonly eLink: Int32Array; readonly eRev: Uint8Array; readonly eRound: Uint8Array;
   /** velocidade livre (m/s) — mutável (intervenção) */
   readonly eVf: Float32Array;
   /** 1 = via fechada pelo jogador */
@@ -27,7 +27,7 @@ export class RoadGraph {
     for (let i = 0; i < nL; i++) nE += data.oneway[i] ? 1 : 2;
     this.nE = nE;
     this.eFrom = new Int32Array(nE); this.eTo = new Int32Array(nE); this.eLen = new Float32Array(nE);
-    this.eLanes = new Uint8Array(nE); this.eCls = new Uint8Array(nE); this.eLink = new Int32Array(nE); this.eRev = new Uint8Array(nE);
+    this.eLanes = new Uint8Array(nE); this.eCls = new Uint8Array(nE); this.eLink = new Int32Array(nE); this.eRev = new Uint8Array(nE); this.eRound = new Uint8Array(nE);
     this.eVf = new Float32Array(nE); this.closed = new Uint8Array(nE);
     this.linkFwd = new Int32Array(nL).fill(-1); this.linkBwd = new Int32Array(nL).fill(-1);
     let e = 0, mx = 0;
@@ -41,6 +41,7 @@ export class RoadGraph {
         this.eFrom[e] = data.b[i]; this.eTo[e] = data.a[i]; this.eLen[e] = data.len[i]; this.eLanes[e] = data.lanes[i]; this.eCls[e] = data.cls[i]; this.eLink[e] = i; this.eRev[e] = 1; this.eVf[e] = vf; e++;
       }
     }
+    if (data.round) for (let k = 0; k < nE; k++) this.eRound[k] = data.round[this.eLink[k]];
     this.maxVf = mx;
     this.baseVf = this.eVf.slice(); this.baseLanes = this.eLanes.slice();
     this.outStart = new Int32Array(nN + 1);

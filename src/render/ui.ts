@@ -5,6 +5,8 @@ import { Viewport } from './viewport.ts';
 import { SPEEDS } from '../core/clock.ts';
 import { ROAD_CLASSES } from '../geo/types.ts';
 import { SERVICE_LABEL } from '../servicos/services-system.ts';
+import { JAM_M } from '../trafego/traffic-system.ts';
+import { CYCLE_S } from '../trafego/intersections.ts';
 import { GEOM_SRC, HEIGHT_SRC, USES, ringArea, type BuildingCell, type BuildingStore } from '../predios/store.ts';
 import type { Renderer3D } from '../render3d/renderer3d.ts';
 import type { ColorMode } from '../render3d/buildings-mesh.ts';
@@ -238,6 +240,7 @@ export class UI {
       <div class="kv"><span>Faixas/sentido</span><b>${g.eLanes[e]}</b></div>
       <div class="kv"><span>Vel. livre / agora</span><b>${(g.eVf[e] * 3.6 / 0.85).toFixed(0)} / ${v} km/h</b></div>
       <div class="kv"><span>Fluxo (veic/h)</span><b>${fmt(flow)}</b></div>
+      ${[e, eb].filter((x) => x >= 0).map((x) => this.edgeInfo(x, eb >= 0)).join('')}
       <div style="margin-top:6px;display:flex;gap:4px;flex-wrap:wrap">
         <button class="btn" id="rc">${closed ? 'Reabrir' : 'Fechar'} via</button>
         <button class="btn" id="rv-">Vel −10</button><button class="btn" id="rv+">Vel +10</button>
@@ -248,6 +251,15 @@ export class UI {
     $('rv+').onclick = () => { this.iv.setSpeed(l, Math.min(110, kmh() + 10)); this.renderRoad(); };
     $('rl-').onclick = () => { this.iv.setLanes(l, g.eLanes[e] - 1); this.renderRoad(); };
     $('rl+').onclick = () => { this.iv.setLanes(l, g.eLanes[e] + 1); this.renderRoad(); };
+  }
+
+  /** controle do cruzamento e fila de um sentido da via */
+  private edgeInfo(e: number, two: boolean) {
+    const g = this.sim.world.graph, T = this.sim.world.traffic, N = T.nodes, a = Math.atan2(g.nodeY[g.eTo[e]] - g.nodeY[g.eFrom[e]], g.nodeX[g.eTo[e]] - g.nodeX[g.eFrom[e]]);
+    const dir = two ? ' ' + ['→', '↗', '↑', '↖', '←', '↙', '↓', '↘'][(Math.round(a / (Math.PI / 4)) + 8) % 8] : '';
+    const ctl = N.sig[e] >= 0 ? `semáforo, verde ${N.green(e).toFixed(0)} de ${CYCLE_S} s` : N.inner[e] ? 'dentro do cruzamento' : N.yields(e) ? 'dá a preferência' : 'preferencial';
+    const m = Math.min(g.eLen[e], (T.queued[e] * JAM_M) / g.eLanes[e]);
+    return `<div class="kv"><span>Cruzamento${dir}</span><b>${ctl}</b></div><div class="kv"><span>Fila${dir}</span><b>${T.queued[e] >= 1 ? `${fmt(T.queued[e])} carros (${m.toFixed(0)} m)${T.spill[e] > 0 ? ' · barrada à frente' : ''}` : 'sem fila'}</b></div>`;
   }
 
   private logIntervention(label: string) {
@@ -277,7 +289,7 @@ export class UI {
 
   /** chamado a cada frame */
   frame() {
-    if (this.is3d && this.r3) this.r3.frame(this.state, this.sim.engine.clock.paused ? 0 : this.sim.engine.lead); else this.renderer.frame(this.state);
+    if (this.is3d && this.r3) this.r3.frame(this.state, this.sim.engine.clock.paused ? 0 : this.sim.engine.lead); else this.renderer.frame(this.state, this.sim.engine.clock.paused ? 0 : this.sim.engine.lead);
     const now = performance.now();
     if (now - this.lastPanel > 250) { this.lastPanel = now; this.panels(); }
   }
@@ -292,7 +304,7 @@ export class UI {
     const cs = A.countByState();
     $('m-traf').innerHTML = kv('Carros em movimento', fmt(world.traffic.carsMoving * A.scale / 1.3)) + kv('Tempo médio de carro', s.avgCarMin.toFixed(1) + ' min')
       + kv('Vias arteriais lentas', `${m.congestedKm.toFixed(1)} / ${m.arterialKm.toFixed(0)} km`) + kv('Pessoas a pé', fmt((cs[2] + cs[3] + cs[6]) * A.scale)) + kv('Ônibus rodando / esperando', `${s.busesRunning} / ${fmt(s.waitingBus)} pess.`)
-      + kv('Desvios de rota (acum.)', fmt(A.stats.rerouted));
+      + kv('Filas barradas à frente', fmt(world.traffic.spillbacks)) + kv('Desvios de rota (acum.)', fmt(A.stats.rerouted));
     this.chart(); this.peakStrip();
     const vy = m.vsYesterday(cl.minuteOfDay);
     const d = (a: number, b: number, unit: string, f = 1) => Number.isNaN(a) || Number.isNaN(b) ? '—' : `${a.toFixed(f)}${unit} <small>(ontem ${b.toFixed(f)}${unit}, ${a - b >= 0 ? '+' : ''}${(a - b).toFixed(f)})</small>`;
