@@ -1,6 +1,6 @@
 # Qualidade dos dados — Maringá/PR
 
-> Gerado automaticamente por `npm run data` (pipeline/quality.ts) em 2026-12-26T12:52:47.835Z. Não editar à mão.
+> Gerado automaticamente por `npm run data` (pipeline/quality.ts) em 2026-12-26T18:00:07.551Z. Não editar à mão.
 
 Recorte: perímetro urbano (bbox [-52.075,-23.53,-51.855,-23.35]) — ver README. Fontes: OpenStreetMap (Overpass), IBGE Censo 2022 (setores + CNEFE).
 

@@ -57,6 +57,14 @@ export class TrafficSystem implements System<World> {
   /** ônibus parado no ponto (baia/faixa de estacionamento): não ocupa a pista */
   private vBay = new Uint8Array(this.cap); private vStamp = new Int32Array(this.cap);
   vPath: (number[] | null)[] = new Array(this.cap).fill(null);
+  /** movimento do último passo, para o desenho: saiu de (rIdx, rOff), andou rRun m entre os instantes rTa e rTb do passo; rEnd* = onde está agora */
+  private rIdx = new Int32Array(this.cap); private rOff = new Float32Array(this.cap); private rRun = new Float32Array(this.cap); private rTa = new Float32Array(this.cap); private rTb = new Float32Array(this.cap);
+  private rEndIdx = new Int32Array(this.cap); private rEndOff = new Float32Array(this.cap);
+  /** estava na fila / no ponto no início do passo */
+  vWasQ = new Uint8Array(this.cap); private vWasBay = new Uint8Array(this.cap);
+  /** chegaram neste passo: já saíram da simulação, mas ainda são desenhados completando o percurso */
+  leaving: number[] = [];
+  private stepS = 10;
   private freeList: number[] = [];
   private nextId = 0;
   active: number[] = [];
@@ -118,6 +126,7 @@ export class TrafficSystem implements System<World> {
     if (this.freeList.length) id = this.freeList.pop()!;
     else { if (this.nextId >= this.cap) this.grow(); id = this.nextId++; }
     this.vOwner[id] = owner; this.vKind[id] = kind; this.vW[id] = w; this.vIdx[id] = 0; this.vOff[id] = 0; this.vHold[id] = 0; this.vWait[id] = 0; this.vAlive[id] = 1; this.vInQ[id] = 0; this.vBay[id] = 0; this.vStamp[id] = -1; this.vPath[id] = path;
+    this.rIdx[id] = this.rEndIdx[id] = 0; this.rOff[id] = this.rEndOff[id] = this.rRun[id] = 0; this.vWasQ[id] = this.vWasBay[id] = 0;
     this.activePos[id] = this.active.length; this.active.push(id);
     const e = path[0];
     this.count[e] += w; this.entered[e] += w;
@@ -125,26 +134,24 @@ export class TrafficSystem implements System<World> {
     return id;
   }
 
-  removeVehicle(id: number, skipCount = false) {
+  removeVehicle(id: number, skipCount = false, arrived = false) {
     if (!this.vAlive[id]) return;
     if (this.vInQ[id]) this.dequeue(id);
     if (!skipCount && !this.vBay[id]) { const e = this.vPath[id]![this.vIdx[id]]; this.count[e] = Math.max(0, this.count[e] - this.vW[id]); }
     if (this.vKind[id] === VK.CAR) this.carsMoving--;
-    this.vAlive[id] = 0; this.vPath[id] = null;
+    this.vAlive[id] = 0;
     const pos = this.activePos[id], last = this.active.pop()!;
     if (last !== id) { this.active[pos] = last; this.activePos[last] = pos; }
     this.activePos[id] = -1;
-    this.freeList.push(id);
+    if (arrived) this.leaving.push(id); else { this.vPath[id] = null; this.freeList.push(id); }
   }
 
   /** substitui o resto do trajeto a partir da aresta atual (já percorrida em parte). `rest` deve começar na aresta ATUAL. */
   replacePath(id: number, rest: number[]) {
     const old = this.vPath[id]!;
-    const e0 = old[this.vIdx[id]];
-    if (rest[0] !== e0) { // alinha: trajeto novo começa na aresta seguinte
-      this.vPath[id] = [e0, ...rest];
-    } else this.vPath[id] = rest;
-    this.vIdx[id] = 0;
+    const i = this.vIdx[id], e0 = old[i], k = Math.max(0, Math.min(i, this.rIdx[id]) - 4); // guarda um rabo do trajeto antigo: o desenho ainda passa por ele
+    this.vPath[id] = [...old.slice(k, i + 1), ...(rest[0] === e0 ? rest.slice(1) : rest)];
+    this.vIdx[id] = i - k; this.rIdx[id] = Math.max(0, this.rIdx[id] - k); this.rEndIdx[id] = Math.max(0, this.rEndIdx[id] - k);
   }
   edgeOf(id: number) { return this.vPath[id]![this.vIdx[id]]; }
 
@@ -154,6 +161,8 @@ export class TrafficSystem implements System<World> {
     this.vOwner = g1(this.vOwner, Int32Array); this.vKind = g1(this.vKind, Uint8Array); this.vW = g1(this.vW, Float32Array); this.vIdx = g1(this.vIdx, Int32Array);
     this.vOff = g1(this.vOff, Float32Array); this.vHold = g1(this.vHold, Float32Array); this.vWait = g1(this.vWait, Float32Array); this.vAlive = g1(this.vAlive, Uint8Array);
     this.vPrev = g1(this.vPrev, Int32Array); this.vNext = g1(this.vNext, Int32Array); this.vSince = g1(this.vSince, Float64Array); this.vBack = g1(this.vBack, Float32Array); this.vInQ = g1(this.vInQ, Uint8Array); this.vBay = g1(this.vBay, Uint8Array); this.vStamp = g1(this.vStamp, Int32Array);
+    this.rIdx = g1(this.rIdx, Int32Array); this.rOff = g1(this.rOff, Float32Array); this.rRun = g1(this.rRun, Float32Array); this.rTa = g1(this.rTa, Float32Array); this.rTb = g1(this.rTb, Float32Array);
+    this.rEndIdx = g1(this.rEndIdx, Int32Array); this.rEndOff = g1(this.rEndOff, Float32Array); this.vWasQ = g1(this.vWasQ, Uint8Array); this.vWasBay = g1(this.vWasBay, Uint8Array);
     const ap = new Int32Array(n).fill(-1); ap.set(this.activePos); this.activePos = ap;
     this.vPath.length = n; for (let i = this.cap; i < n; i++) this.vPath[i] = null;
     this.cap = n;
@@ -196,7 +205,10 @@ export class TrafficSystem implements System<World> {
   private hop(id: number, e: number, nx: number) { const w = this.vW[id]; this.count[e] = Math.max(0, this.count[e] - w); this.count[nx] += w; this.entered[nx] += w; }
 
   update(dt: number, ctx: SimContext<World>) {
-    this.t = ctx.clock?.t ?? this.t + dt; this.stepNo++;
+    this.t = ctx.clock?.t ?? this.t + dt; this.stepNo++; this.stepS = dt;
+    for (const id of this.leaving) { this.vPath[id] = null; this.freeList.push(id); }
+    this.leaving.length = 0;
+    for (const id of this.active) { this.vWasQ[id] = this.vInQ[id]; this.vWasBay[id] = this.vBay[id]; }
     if ((this.sinceUpdate += dt) >= EDGE_UPDATE_S) { this.updateEdges(this.sinceUpdate); this.sinceUpdate = 0; }
     this.discharge(dt, ctx);
     this.moveVehicles(dt, ctx);
@@ -240,7 +252,8 @@ export class TrafficSystem implements System<World> {
         this.wait[e] += (this.t - this.vSince[id] - this.wait[e]) * 0.12;
         this.dequeue(id); this.pay(e, this.vW[id]); this.hop(id, e, nx);
         this.vIdx[id] = idx + 1; this.vOff[id] = 0; this.vWait[id] = 0; this.vStamp[id] = this.stepNo; const jam = this.spill[e]; this.spill[e] = 0;
-        this.advance(id, left, dt, ctx); // anda já, para desocupar trechos curtos antes do próximo da fila
+        const s0 = this.nodes.sig[e] >= 0 && this.nodes.light(e, this.t) !== 2 ? dt - this.slot[e] : 0; // o verde pode abrir no meio do passo
+        this.advance(id, left, s0 + this.slot[e] - left, dt, ctx); // anda já, para desocupar trechos curtos antes do próximo da fila
         passed = true;
         if (squeeze) { if (this.qHead[e] >= 0) this.spill[e] = jam - FORCE_EVERY_S; break; }
         id = next;
@@ -252,17 +265,19 @@ export class TrafficSystem implements System<World> {
   }
 
   /** anda até `rem` s, atravessando quantos trechos couberem, até o destino, um ponto de ônibus ou o fim de uma fila */
-  private advance(id: number, rem: number, dt: number, ctx: SimContext<World>) {
+  private advance(id: number, rem: number, start: number, dt: number, ctx: SimContext<World>) {
     const g = this.g, path = this.vPath[id]!, w = this.vW[id], isBus = this.vKind[id] === VK.BUS;
-    if (this.vHold[id] > 0) { const h = Math.min(rem, this.vHold[id]); this.vHold[id] -= h; rem -= h; }
+    this.rTa[id] = start; this.rTb[id] = dt;
+    if (this.vHold[id] > 0) { const h = Math.min(rem, this.vHold[id]); this.vHold[id] -= h; rem -= h; this.rTa[id] += h; }
     if (rem <= 0) return;
+    const rem0 = rem; let halted = true;
     let idx = this.vIdx[id], off = this.vOff[id];
     if (this.vBay[id]) { this.vBay[id] = 0; this.count[path[idx]] += w; } // volta para a pista
     for (let guard = 0; guard < 64; guard++) {
       const e = path[idx], len = g.eLen[e];
       if (off < len) {
         const v = this.vRun[e] * (isBus ? 0.85 : 1), adv = v * rem;
-        if (off + adv < len) { off += adv; break; }
+        if (off + adv < len) { off += adv; halted = false; break; }
         rem -= (len - off) / v; off = len;
       }
       // fim da aresta
@@ -279,6 +294,7 @@ export class TrafficSystem implements System<World> {
       this.pay(e, w); this.hop(id, e, nx); idx++; off = 0; this.vWait[id] = 0;
     }
     this.vIdx[id] = idx; this.vOff[id] = off;
+    if (halted) this.rTb[id] = Math.min(dt, this.rTa[id] + rem0 - rem);
   }
 
   private moveVehicles(dt: number, ctx: SimContext<World>) {
@@ -290,12 +306,13 @@ export class TrafficSystem implements System<World> {
       if (!this.vAlive[id]) continue;
       const w = this.vW[id], isBus = this.vKind[id] === VK.BUS;
       sumW += w; sumC += w * this.congestion[this.edgeOf(id)];
-      if (this.vInQ[id]) { if (!isBus && (this.vWait[id] += dt) > 200) { this.vWait[id] = -400; this.stuck.push(id); } continue; } // espera longa → reavalia rota
-      if (this.vStamp[id] !== this.stepNo) this.advance(id, dt, dt, ctx); // quem saiu da fila já andou neste passo
+      if (this.vInQ[id]) { if (!isBus && (this.vWait[id] += dt) > 200) { this.vWait[id] = -400; this.stuck.push(id); } if (this.vStamp[id] !== this.stepNo) { this.rTa[id] = 0; this.rTb[id] = dt; } continue; } // espera longa → reavalia rota
+      if (this.vStamp[id] !== this.stepNo) this.advance(id, dt, 0, dt, ctx); // quem saiu da fila já andou neste passo
     }
     this.delayRatio = sumW ? sumC / sumW : 0;
     for (const e of this.qEdges) { let m = 0; const L = g.eLen[e], k = JAM_M / g.eLanes[e]; for (let id = this.qHead[e]; id >= 0; id = this.vNext[id]) { this.vBack[id] = Math.min(L, m); m += this.vW[id] * k; } }
-    for (const id of this.done) { const owner = this.vOwner[id], kind = this.vKind[id]; this.removeVehicle(id, true); ctx.bus.emit('vehicle:arrived', { vehicle: id, owner, kind }); }
+    for (let q = 0; q < nA; q++) this.record(A[q]);
+    for (const id of this.done) { const owner = this.vOwner[id], kind = this.vKind[id]; this.removeVehicle(id, true, true); ctx.bus.emit('vehicle:arrived', { vehicle: id, owner, kind }); }
     this.done.length = 0;
     for (const id of this.blocked) if (this.vAlive[id]) ctx.bus.emit('vehicle:blocked', { vehicle: id, owner: this.vOwner[id], kind: this.vKind[id] });
     this.blocked.length = 0;
@@ -305,27 +322,39 @@ export class TrafficSystem implements System<World> {
   private stuck: number[] = [];
   private done: number[] = []; private blocked: number[] = [];
 
-  /** distância (m) do início da aresta em que o veículo aparece, já parado atrás de quem está na fila */
-  private shown(id: number, lead: number) {
-    const e = this.edgeOf(id), len = this.g.eLen[e];
-    if (this.vInQ[id]) return Math.max(0, len - this.vBack[id]);
-    if (this.vOff[id] >= len) return len;
-    return Math.min(this.vOff[id] + Math.max(0, lead - this.vHold[id]) * this.vRun[e], Math.max(this.vOff[id], len - (this.queued[e] * JAM_M) / this.g.eLanes[e]));
+  /** guarda o movimento do passo que acabou */
+  private record(id: number) {
+    const e = this.edgeOf(id), len = this.g.eLen[e], P = this.vPath[id]!, i1 = this.vIdx[id];
+    const off = this.vInQ[id] ? Math.max(0, len - this.vBack[id]) : Math.min(this.vOff[id], Math.max(this.vOff[id] >= len ? len : 0, len - (this.queued[e] * JAM_M) / this.g.eLanes[e]));
+    this.rIdx[id] = this.rEndIdx[id]; this.rOff[id] = this.rEndOff[id];
+    let run = off - this.rOff[id]; for (let i = this.rIdx[id]; i < i1; i++) run += this.g.eLen[P[i]];
+    const need = Math.min(this.stepS, Math.abs(run) / 20); // nunca mais rápido que 20 m/s além do que o passo exige
+    if (this.rTb[id] - this.rTa[id] < need) { this.rTb[id] = Math.min(this.stepS, this.rTa[id] + need); this.rTa[id] = this.rTb[id] - need; }
+    this.rRun[id] = run; this.rEndIdx[id] = i1; this.rEndOff[id] = off;
   }
 
-  /** pose para render: extrapolada `lead` s à frente do último passo e recuada `back` m (carros do mesmo pacote), com direção unitária. false = ainda não entrou na via */
-  pose(id: number, lead: number, out: { x: number; y: number; dx: number; dy: number; e: number; queued: boolean }, back = 0): boolean {
-    let i = this.vIdx[id], d = this.shown(id, lead) - back; const path = this.vPath[id]!;
-    while (d < 0) { if (--i < 0) return false; d += this.g.eLen[path[i]]; }
-    const e = path[i], len = this.g.eLen[e];
-    const a = this.pa, b = this.pb, s = Math.min(4, len / 2), d0 = Math.min(d, len - s);
-    this.g.pointAt(e, d, a); out.x = a[0]; out.y = a[1];
-    this.g.pointAt(e, d0, a); this.g.pointAt(e, d0 + s, b);
-    const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
-    out.dx = (b[0] - a[0]) / L; out.dy = (b[1] - a[1]) / L; out.e = e; out.queued = this.vInQ[id] === 1;
-    return true;
+  /**
+   * Onde desenhar o veículo `lead` s depois do início do passo que acabou (o desenho anda um passo atrás da simulação: assim percorre o
+   * caminho que foi feito, em vez de adivinhar e saltar). `back0`/`back1` = recuo (m) no início e no fim do passo, para os carros do mesmo pacote.
+   * Escreve o índice no trajeto e a distância na aresta; false = ainda não entrou na via.
+   */
+  locate(id: number, lead: number, out: { i: number; d: number }, back0 = 0, back1 = back0): boolean {
+    const P = this.vPath[id]!, a = this.rTa[id], b = Math.max(a + 0.5, this.rTb[id]), last = this.rEndIdx[id];
+    let i = this.rIdx[id], d = this.rOff[id] + this.rRun[id] * Math.max(0, Math.min(1, (lead - a) / (b - a))) - back0 - (back1 - back0) * this.frac(lead);
+    while (d < 0) { if (--i < 0) return false; d += this.g.eLen[P[i]]; }
+    while (i < last && d > this.g.eLen[P[i]]) d -= this.g.eLen[P[i++]];
+    if (i === 0 && d <= 0) return false;
+    out.i = i; out.d = d; return true;
   }
-  private pa: [number, number] = [0, 0]; private pb: [number, number] = [0, 0];
+  /** fração do passo já desenhada */
+  frac(lead: number) { return Math.max(0, Math.min(1, lead / this.stepS)); }
+  /** aresta em que estava no início do passo */
+  edgeBefore(id: number) { return this.vPath[id]![this.rIdx[id]]; }
+  /** 0 na pista … 1 encostado no ponto */
+  bay(id: number, lead: number) { return this.vWasBay[id] + (this.vBay[id] - this.vWasBay[id]) * this.frac(lead); }
+  /** instante (s) da simulação que está sendo desenhado */
+  shownTime(now: number, lead: number) { return now - this.stepS + lead; }
 
-  position(id: number, out: [number, number]) { this.g.pointAt(this.edgeOf(id), this.shown(id, 0), out); }
+  private at = { i: 0, d: 0 };
+  position(id: number, out: [number, number], lead = this.stepS) { const p = this.at, P = this.vPath[id]!; if (this.locate(id, lead, p)) this.g.pointAt(P[p.i], p.d, out); else this.g.pointAt(P[0], 0, out); }
 }

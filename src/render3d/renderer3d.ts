@@ -5,7 +5,8 @@ import { Viewport } from '../render/viewport.ts';
 import { buildingAt, type BuildingCell, type BuildingStore } from '../predios/store.ts';
 import { JAM_M, VK } from '../trafego/traffic-system.ts';
 import { buildCellGeometry, buildingMaterial, cathedral, type ColorMode } from './buildings-mesh.ts';
-import { flatMat, LANE, linkWidth, polysGeometry, ribbon } from './ground.ts';
+import { CarPath, type CarPose } from './car-path.ts';
+import { flatMat, linkWidth, polysGeometry } from './ground.ts';
 import { RoadMesh } from './roads-mesh.ts';
 
 const RAD = Math.PI / 180, FOV = 38;
@@ -25,12 +26,12 @@ export class Renderer3D {
   private sun = new THREE.DirectionalLight('#fff', 2.6); private hemi = new THREE.HemisphereLight('#cfe3ff', '#8c8266', 1.6);
   private uni = { uNight: { value: 0 }, uLit: { value: 0.3 } };
   private bmat = buildingMaterial(this.uni); private cells = new Map<string, CellObj>(); private frameNo = 0;
-  private roads!: RoadMesh; private roadsT = 0; private linksOf = new Map<string, number[]>(); private parks = new Map<string, number[]>();
+  private roads!: RoadMesh; private path!: CarPath; private roadsT = 0; private linksOf = new Map<string, number[]>(); private parks = new Map<string, number[]>();
   private cars: THREE.InstancedMesh; private buses: THREE.InstancedMesh; private people: THREE.InstancedMesh; private pins: THREE.InstancedMesh; private pinPos: number[] = [];
   private treeGeo = treeGeometry(MOBILE ? 0 : 1); private treeMat = new THREE.MeshLambertMaterial({ vertexColors: true });
   private overlay = new THREE.Group(); private overlayKey = ''; private sectors: THREE.Mesh | null = null; private sectorsKey = '';
   private lotObjs = new Map<string, LotObj>(); private lotFill = flatMat({ color: '#9a9672' }); private lotLine = new THREE.LineBasicMaterial({ color: '#6f6955', transparent: true, opacity: 0.75, depthWrite: false });
-  private shadowKey = ''; private world!: World; private ray = new THREE.Raycaster(); private poles: { e: number; x: number; y: number; dx: number; dy: number }[] = []; private lights: THREE.InstancedMesh;
+  private shadowKey = ''; private world!: World; private ray = new THREE.Raycaster(); private poles: { e: number; x: number; y: number; z: number; dx: number; dy: number }[] = []; private lights: THREE.InstancedMesh;
   private statics: THREE.Object3D[] = []; private selected: { cell: BuildingCell; b: number } | null = null;
 
   constructor(readonly canvas: HTMLCanvasElement, private vp: Viewport, private store: BuildingStore, private lots: BuildingStore) {
@@ -59,13 +60,13 @@ export class Renderer3D {
     const pick = (k: string) => cols.findIndex(([r]) => r.test(k)), ids = L.kind.map((_, i) => i).filter((i) => pick(L.kind[i]) >= 0).sort((a, b) => pick(L.kind[b]) - pick(L.kind[a]));
     // ordem: zonas amplas embaixo, mata e água por cima
     flat(polysGeometry(L.ring, L.off, ids, (i) => new THREE.Color(cols[pick(L.kind[i])][1])), -80);
-    this.roads = new RoadMesh(w); this.scene.add(this.roads.group); this.statics.push(this.roads.group); this.roadsT = 0;
+    this.roads = new RoadMesh(w); this.path = new CarPath(w, this.roads); this.scene.add(this.roads.group); this.statics.push(this.roads.group); this.roadsT = 0;
     // semáforo na faixa de retenção, à direita de quem chega
     const p: [number, number] = [0, 0], q: [number, number] = [0, 0]; this.poles = [];
     for (const A of w.traffic.nodes.approaches) for (const e of A) {
       const G = w.graph, L = G.eLen[e], at = Math.max(L * 0.4, L - this.roads.stopDist(e)); G.pointAt(e, at, p); G.pointAt(e, Math.max(0, at - 4), q);
       const d = Math.hypot(p[0] - q[0], p[1] - q[1]) || 1, dx = (p[0] - q[0]) / d, dy = (p[1] - q[1]) / d, off = linkWidth(w, G.eLink[e]) / 2 + 0.7;
-      this.poles.push({ e, x: p[0] + dy * off, y: p[1] - dx * off, dx, dy });
+      this.poles.push({ e, x: p[0] + dy * off, y: p[1] - dx * off, z: this.path.z(e, at), dx, dy });
     }
     const cs = this.store.index?.cell ?? 1000, g = w.graph;
     for (let l = 0; l < g.nL; l++) {
@@ -192,13 +193,14 @@ export class Renderer3D {
 
   /** Arborização ILUSTRATIVA: posição sorteada na calçada; densidade ≈ inventário municipal (~1 árvore/35 m por lado). */
   private plant(c: BuildingCell): THREE.InstancedMesh | null {
-    const g = this.world.graph, d = g.data, P: number[] = [];
+    const g = this.world.graph, d = g.data, P: number[] = [], lv = this.roads.levels;
     for (const l of this.linksOf.get(c.key) ?? []) {
+      const under = lv.crossings.filter((x) => x.low === l);
       const off = linkWidth(this.world, l) / 2 + 1.7; let s = 0, next = Math.max(9, this.roads.trim[l * 2] + 3); const end = g.linkPlen[l] - Math.max(8, this.roads.trim[l * 2 + 1] + 3);
       for (let i = d.geomOff[l] + 1; i < d.geomOff[l + 1]; i++) {
         const x0 = d.geom[i * 2 - 2], y0 = d.geom[i * 2 - 1], dx = d.geom[i * 2] - x0, dy = d.geom[i * 2 + 1] - y0, L = Math.hypot(dx, dy); if (L < 0.1) continue;
         while (next < s + L && next < end) {
-          for (const side of [-1, 1]) { const h = hash(l * 977 + Math.round(next) * 13 + side); if (h > 0.42) continue; const t = (next - s) / L, x = x0 + dx * t - (dy / L) * off * side, y = y0 + dy * t + (dx / L) * off * side; if (buildingAt(c, x, y) < 0) P.push(x, y); }
+          if (lv.at(l, next) < 0.5 && !under.some((x) => Math.abs(x.sl - next) < 16)) for (const side of [-1, 1]) { const h = hash(l * 977 + Math.round(next) * 13 + side); if (h > 0.42) continue; const t = (next - s) / L, x = x0 + dx * t - (dy / L) * off * side, y = y0 + dy * t + (dx / L) * off * side; if (buildingAt(c, x, y) < 0) P.push(x, y); }
           next += 14;
         }
         s += L;
@@ -211,10 +213,10 @@ export class Renderer3D {
     m.castShadow = true; m.computeBoundingSphere(); this.scene.add(m); return m;
   }
 
-  private put(m: THREE.InstancedMesh, x: number, y: number, dx: number, dy: number, s: number, r: number, g: number, b: number) {
+  private put(m: THREE.InstancedMesh, x: number, y: number, dx: number, dy: number, s: number, r: number, g: number, b: number, z = 0, slope = 0) {
     const i = m.count; if (i >= m.instanceMatrix.count) return; m.count++;
     const A = m.instanceMatrix.array as Float32Array, o = i * 16, C = m.instanceColor!.array as Float32Array;
-    A[o] = dx * s; A[o + 1] = 0; A[o + 2] = -dy * s; A[o + 3] = 0; A[o + 4] = 0; A[o + 5] = s; A[o + 6] = 0; A[o + 7] = 0; A[o + 8] = dy * s; A[o + 9] = 0; A[o + 10] = dx * s; A[o + 11] = 0; A[o + 12] = x; A[o + 13] = 0; A[o + 14] = -y; A[o + 15] = 1;
+    A[o] = dx * s; A[o + 1] = slope * s; A[o + 2] = -dy * s; A[o + 3] = 0; A[o + 4] = -dx * slope * s; A[o + 5] = s; A[o + 6] = dy * slope * s; A[o + 7] = 0; A[o + 8] = dy * s; A[o + 9] = 0; A[o + 10] = dx * s; A[o + 11] = 0; A[o + 12] = x; A[o + 13] = z; A[o + 14] = -y; A[o + 15] = 1;
     C[i * 3] = r; C[i * 3 + 1] = g; C[i * 3 + 2] = b;
   }
 
@@ -225,23 +227,20 @@ export class Renderer3D {
     const px = (m: number, min: number) => Math.max(1, Math.min(14, min / (m * vp.k)));
     const night = this.uni.uNight.value; (this.cars.material as THREE.MeshLambertMaterial).emissive.setRGB(0.5 * night + 0.12, 0.42 * night + 0.09, 0.25 * night); (this.buses.material as THREE.MeshLambertMaterial).emissive.setRGB(0.4 * night, 0.1 * night, 0.3 * night); (this.people.material as THREE.MeshLambertMaterial).emissive.setRGB(0.1 * night, 0.3 * night, 0.35 * night);
     if (s.showAgents) {
-      const sc = px(4.4, 9), hot = Math.min(1, (sc - 1) / 2.5), mix = (v: number, t: number) => v + (t - v) * hot, sb = px(11.5, 14), sp = px(1.7, 5), o = { x: 0, y: 0, dx: 0, dy: 0, e: 0, queued: false }, SIG = [[1, 0.06, 0.04], [1, 0.72, 0], [0.05, 0.95, 0.3]];
-      if (vp.k > 0.35) for (const l of this.poles) { const ex = l.x - vp.cx, ey = l.y - vp.cy; if (ex * ex + ey * ey > R2) continue; const c = SIG[T.nodes.light(l.e, w.clock.t + lead)]; this.put(this.lights, l.x, l.y, l.dx, l.dy, px(0.9, 7), c[0], c[1], c[2]); }
-      for (const id of T.active) {
-        const bus = T.vKind[id] === VK.BUS;
+      const sc = px(4.4, 9), hot = Math.min(1, (sc - 1) / 2.5), mix = (v: number, t: number) => v + (t - v) * hot, sb = px(11.5, 14), sp = px(1.7, 5), o: CarPose = { x: 0, y: 0, z: 0, dx: 0, dy: 0, slope: 0 }, at = { i: 0, d: 0 }, SIG = [[1, 0.06, 0.04], [1, 0.72, 0], [0.05, 0.95, 0.3]];
+      if (vp.k > 0.35) for (const l of this.poles) { const ex = l.x - vp.cx, ey = l.y - vp.cy; if (ex * ex + ey * ey > R2) continue; const c = SIG[T.nodes.light(l.e, T.shownTime(w.clock.t, lead))]; this.put(this.lights, l.x, l.y, l.dx, l.dy, px(0.9, 7), c[0], c[1], c[2], l.z); }
+      for (const list of [T.active, T.leaving]) for (const id of list) {
+        const bus = T.vKind[id] === VK.BUS, P = T.vPath[id]!;
         // cada agente vale vários carros (escala / ocupação): desenha o pelotão inteiro, que na fila ocupa o espaço que o modelo reservou
-        const n = bus ? 1 : Math.max(1, Math.round(T.vW[id] / sc)), h = hash(id), step = (T.vInQ[id] ? JAM_M : 13 + h * 6) * (bus ? 1 : sc);
+        const n = bus ? 1 : Math.max(1, Math.round(T.vW[id] / sc)), gap = 13 + hash(id) * 6, g0 = (T.vWasQ[id] ? JAM_M : gap) * sc, g1 = (T.vInQ[id] ? JAM_M : gap) * sc, l0 = g.eLanes[T.edgeBefore(id)], l1 = g.eLanes[T.edgeOf(id)];
         for (let j = 0; j < n; j++) {
-          const lanes = g.eLanes[T.edgeOf(id)];
-          if (!T.pose(id, lead, o, Math.floor(j / lanes) * step)) break;
-          const ex = o.x - vp.cx, ey = o.y - vp.cy; if (ex * ex + ey * ey > R2) break;
-          // trafega pela direita, cada um na sua faixa
-          const ln = g.eLanes[o.e], lane = bus ? ln - 1 : (id + j) % ln, two = g.linkBwd[g.eLink[o.e]] >= 0, lat = (two ? (lane + 0.5) * LANE : (lane + 0.5 - ln / 2) * LANE) + (T.vHold[id] > 0 && bus ? 2 : 0);
-          const stop = o.queued ? this.roads.stopDist(T.edgeOf(id)) + 2.4 : 0, x = o.x + o.dy * lat - o.dx * stop, y = o.y - o.dx * lat - o.dy * stop; // faixa de retenção antes do cruzamento
-          if (bus) { this.put(this.buses, x, y, o.dx, o.dy, sb, 0.9, 0.12, 0.45); break; }
+          if (!T.locate(id, lead, at, Math.floor(j / l0) * g0, Math.floor(j / l1) * g1)) continue;
+          const nd = g.eTo[P[at.i]], ex = g.nodeX[nd] - vp.cx, ey = g.nodeY[nd] - vp.cy, rr = R + g.eLen[P[at.i]]; if (ex * ex + ey * ey > rr * rr) break;
+          this.path.pose(P, at.i, at.d, id + j, bus, bus ? 2 * T.bay(id, lead) : 0, o);
+          if (bus) { this.put(this.buses, o.x, o.y, o.dx, o.dy, sb, 0.9, 0.12, 0.45, o.z, o.slope); break; }
           // de longe todos puxam para amarelo vivo, para o fluxo saltar aos olhos; de perto, cores de carro
           const hj = hash(id * 7 + j), v = hj < 0.4 ? 0.85 : hj < 0.6 ? 0.4 : hj < 0.78 ? 0.06 : -1, c = v >= 0 ? [v, v, v] : hj < 0.9 ? [0.55, 0.03, 0.03] : [0.05, 0.16, 0.45];
-          this.put(this.cars, x, y, o.dx, o.dy, sc, mix(c[0], 1), mix(c[1], 0.78), mix(c[2], 0.04));
+          this.put(this.cars, o.x, o.y, o.dx, o.dy, sc, mix(c[0], 1), mix(c[1], 0.78), mix(c[2], 0.04), o.z, o.slope);
         }
       }
       if (vp.k > 0.12) w.agents.forEachMoving((x, y, mode, a) => {
@@ -271,7 +270,7 @@ export class Renderer3D {
     const key = [s.hoverLink, s.selectedLink, custom.length, JSON.stringify(s.draftStops), s.ghost ? `${s.ghost.x | 0},${s.ghost.y | 0},${s.ghost.type}` : '', z.toFixed(1), this.selected ? this.selected.cell.key + this.selected.b : ''].join('|');
     if (key === this.overlayKey) return; this.overlayKey = key;
     for (const o of [...this.overlay.children]) { this.overlay.remove(o); (o as THREE.Mesh).geometry.dispose(); ((o as THREE.Mesh).material as THREE.Material).dispose(); }
-    const strip = (ls: number[], c: string, k: number, order: number) => { const pos: number[] = []; for (const l of ls) ribbon(w, l, linkWidth(w, l) * k * Math.min(2.5, z), pos); if (!pos.length) return; const ge = new THREE.BufferGeometry(); ge.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3)); const m = new THREE.Mesh(ge, new THREE.MeshBasicMaterial({ color: c, depthWrite: false, fog: false })); m.renderOrder = order; this.overlay.add(m); };
+    const strip = (ls: number[], c: string, k: number, order: number) => { const pos: number[] = []; for (const l of ls) this.roads.ribbon(l, linkWidth(w, l) * k * Math.min(2.5, z), pos); if (!pos.length) return; const ge = new THREE.BufferGeometry(); ge.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3)); const m = new THREE.Mesh(ge, new THREE.MeshBasicMaterial({ color: c, depthWrite: false, fog: false })); m.renderOrder = order; this.overlay.add(m); };
     for (const l of custom) strip([...new Set(l.edges.map((e) => g.eLink[e]))], '#ff4fd8', 0.3, -40);
     if (s.hoverLink >= 0) strip([s.hoverLink], '#ffffff', 0.35, -39);
     if (s.selectedLink >= 0) strip([s.selectedLink], '#00e5ff', 0.5, -38);

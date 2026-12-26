@@ -10,6 +10,7 @@
 **Saturação:** 1.800 veículos/h por faixa em via estruturante e 1.500 em via local. Ônibus = 2,5 carros; no ponto, sai da pista (baia).
 
 **Saídas:** `congestion[e]` (0 livre … 1 parado: só o atraso ALÉM da espera normal do cruzamento), `vNow`, `queued`, `storage`, `spill`, `spillbacks`, `forced`.
+**Desenho:** `locate(id, lead)` devolve onde o veículo estava dentro do último passo, percorrendo o caminho que ele fez. A tela anda um passo (10 s simulados) atrás da simulação; por isso os semáforos usam `shownTime`. Quem chegou fica em `leaving` por um passo, até completar o percurso.
 **Eventos emitidos:** `vehicle:arrived|blocked|stuck|busEdge`. **Escuta:** `road:changed`.
 **Diagnóstico:** `npx tsx scripts/diag-transito.ts 8` lista as maiores filas às 8h.
 **Limites:** sem conversão à esquerda com conflito, sem faixas por movimento, sem proibições de conversão do OSM, sem estacionamento; a fila anda em passos de 10 s; carros viajam em pacotes de `escala ÷ 1,3`; não calibrado com contagens reais.

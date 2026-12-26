@@ -287,7 +287,7 @@ export class Renderer {
       for (const A of N.approaches) for (const e of A) {
         const n = g.eTo[e], X0 = vp.toScreenX(g.nodeX[n]), Y0 = vp.toScreenY(g.nodeY[n]); if (X0 < -60 || Y0 < -60 || X0 > vp.w + 60 || Y0 > vp.h + 60) continue;
         g.pointAt(e, Math.max(g.eLen[e] * 0.5, g.eLen[e] - 10), p);
-        c.fillStyle = ['#ff3b30', '#ffcc00', '#34e06a'][N.light(e, w.clock.t + lead)]; c.beginPath(); c.arc(vp.toScreenX(p[0]), vp.toScreenY(p[1]), r, 0, 6.3); c.fill();
+        c.fillStyle = ['#ff3b30', '#ffcc00', '#34e06a'][N.light(e, w.traffic.shownTime(w.clock.t, lead))]; c.beginPath(); c.arc(vp.toScreenX(p[0]), vp.toScreenY(p[1]), r, 0, 6.3); c.fill();
       }
     }
     // linhas de ônibus (custom sempre; OSM só no zoom alto ou camada)
@@ -311,7 +311,7 @@ export class Renderer {
           if (X < -4 || Y < -4 || X > vp.w + 4 || Y > vp.h + 4) return;
           c.fillStyle = mode === 0 ? '#ffffff' : mode === 3 ? '#ff9ff3' : '#5ee7ff';
           c.fillRect(X - big / 2, Y - big / 2, big, big);
-        });
+        }, lead);
         c.globalAlpha = 1;
       }
       // ônibus: sempre visíveis (quadrado com contorno)
@@ -321,7 +321,7 @@ export class Renderer {
         if (X < -6 || Y < -6 || X > vp.w + 6 || Y > vp.h + 6) return;
         const r = vp.k > 0.25 ? 4 : vp.k > 0.12 ? 3 : 2; void load;
         c.fillRect(X - r, Y - r, r * 2, r * 2); if (r > 2) c.strokeRect(X - r, Y - r, r * 2, r * 2);
-      });
+      }, lead);
     }
     // rascunho de linha / fantasma de serviço
     if (s.draftStops.length) {

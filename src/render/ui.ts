@@ -289,7 +289,7 @@ export class UI {
 
   /** chamado a cada frame */
   frame() {
-    if (this.is3d && this.r3) this.r3.frame(this.state, this.sim.engine.clock.paused ? 0 : this.sim.engine.lead); else this.renderer.frame(this.state, this.sim.engine.clock.paused ? 0 : this.sim.engine.lead);
+    if (this.is3d && this.r3) this.r3.frame(this.state, this.sim.engine.lead); else this.renderer.frame(this.state, this.sim.engine.lead);
     const now = performance.now();
     if (now - this.lastPanel > 250) { this.lastPanel = now; this.panels(); }
   }

@@ -31,6 +31,12 @@ export function parseSpeed(v: string | undefined): number | null {
   return s >= 5 && s <= 130 ? s : null;
 }
 
+/** `layer` do OSM; sem a etiqueta, ponte = 1 e túnel = -1 */
+export function layerOf(t: Record<string, string>): number {
+  const v = parseInt(t.layer ?? ''); if (v) return Math.max(-3, Math.min(3, v));
+  return t.bridge && t.bridge !== 'no' ? 1 : t.tunnel && t.tunnel !== 'no' ? -1 : 0;
+}
+
 export function buildRoadGraph(ways: OsmWay[], proj: Projection, signalsLonLat: [number, number][] = []): { roads: RoadsData; quality: RoadQuality } {
   const q: RoadQuality = {
     ways: 0, links: 0, lengthKm: 0, byClass: {}, withLanesTag: 0, withMaxspeed: 0, withOnewayTag: 0, onewayImplied: 0, withName: 0, withSurface: 0,
@@ -59,7 +65,7 @@ export function buildRoadGraph(ways: OsmWay[], proj: Projection, signalsLonLat: 
     return id;
   };
 
-  interface Link { a: number; b: number; pts: number[]; len: number; lanes: number; speed: number; cls: number; oneway: number; round: number; name: string }
+  interface Link { a: number; b: number; pts: number[]; len: number; lanes: number; speed: number; cls: number; oneway: number; round: number; layer: number; name: string }
   const links: Link[] = [];
   for (const w of usable) {
     const t = w.tags!;
@@ -103,7 +109,7 @@ export function buildRoadGraph(ways: OsmWay[], proj: Projection, signalsLonLat: 
       for (let k = 2; k < pts.length; k += 2) len += Math.hypot(pts[k] - pts[k - 2], pts[k + 1] - pts[k - 1]);
       const a = getNode(seg[0]), b = getNode(seg[seg.length - 1]);
       if (len < 1 || (a === b && len < 40)) continue;
-      links.push({ a, b, pts: simplifyLine(pts, 1.5), len, lanes, speed, cls, oneway, round: t.junction === 'roundabout' || t.junction === 'circular' ? 1 : 0, name: t.name ?? t.ref ?? '' });
+      links.push({ a, b, pts: simplifyLine(pts, 1.5), len, lanes, speed, cls, oneway, round: t.junction === 'roundabout' || t.junction === 'circular' ? 1 : 0, layer: layerOf(t), name: t.name ?? t.ref ?? '' });
       q.byClass[cn].km += len / 1000;
     }
   }
@@ -152,12 +158,12 @@ export function buildRoadGraph(ways: OsmWay[], proj: Projection, signalsLonLat: 
 
   // --- compacta nós ---
   const remap = new Int32Array(N).fill(-1);
-  const R: RoadsData = { nodeX: [], nodeY: [], nodeSignal: [], a: [], b: [], len: [], lanes: [], speed: [], cls: [], oneway: [], round: [], nameIdx: [], names: [], geomOff: [0], geom: [] };
+  const R: RoadsData = { nodeX: [], nodeY: [], nodeSignal: [], a: [], b: [], len: [], lanes: [], speed: [], cls: [], oneway: [], round: [], layer: [], nameIdx: [], names: [], geomOff: [0], geom: [] };
   const nameMap = new Map<string, number>();
   const r1 = (v: number) => Math.round(v * 10) / 10;
   for (const l of kept) {
     for (const n of [l.a, l.b]) if (remap[n] < 0) { remap[n] = R.nodeX.length; R.nodeX.push(r1(nodeX[n])); R.nodeY.push(r1(nodeY[n])); R.nodeSignal.push(0); }
-    R.a.push(remap[l.a]); R.b.push(remap[l.b]); R.len.push(r1(l.len)); R.lanes.push(l.lanes); R.speed.push(Math.round(l.speed)); R.cls.push(l.cls); R.oneway.push(l.oneway); R.round!.push(l.round);
+    R.a.push(remap[l.a]); R.b.push(remap[l.b]); R.len.push(r1(l.len)); R.lanes.push(l.lanes); R.speed.push(Math.round(l.speed)); R.cls.push(l.cls); R.oneway.push(l.oneway); R.round!.push(l.round); R.layer!.push(l.layer);
     let ni = -1;
     if (l.name) { ni = nameMap.get(l.name) ?? -1; if (ni < 0) { ni = R.names.length; R.names.push(l.name); nameMap.set(l.name, ni); } }
     R.nameIdx.push(ni);

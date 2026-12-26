@@ -225,8 +225,8 @@ export class TransitSystem implements System<World> {
   /** passageiros esperando (pessoas) */
   waitingPeople(): number { let n = 0; for (const q of this.waiting.values()) n += q.length; return n * this.scale; }
   /** posição de ônibus para render */
-  forEachBus(fn: (x: number, y: number, load: number) => void) {
+  forEachBus(fn: (x: number, y: number, load: number) => void, lead?: number) {
     const p: [number, number] = [0, 0];
-    for (const [v, b] of this.buses) { this.w.traffic.position(v, p); fn(p[0], p[1], b.load); }
+    for (const [v, b] of this.buses) { this.w.traffic.position(v, p, lead); fn(p[0], p[1], b.load); }
   }
 }

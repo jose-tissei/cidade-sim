@@ -26,6 +26,8 @@ export interface RoadsData {
   oneway: number[];
   /** 1 = pista circular de rotatória (tem a preferência) */
   round?: number[];
+  /** camada OSM: >0 ponte/viaduto, <0 túnel/trincheira, 0 no nível do terreno */
+  layer?: number[];
   nameIdx: number[];
   names: string[];
   /** geometria: geomOff[i]..geomOff[i+1] em geom (x,y alternados) */
