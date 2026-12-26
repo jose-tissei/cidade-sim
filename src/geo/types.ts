@@ -51,6 +51,7 @@ export interface LotsData {
   nameIdx: number[]; names: string[];
 }
 
+/** contornos OSM: só no bake, para o relatório de qualidade (o runtime usa src/predios) */
 export interface FootprintsData {
   off: number[]; ring: number[];
   levels: number[]; height: number[]; kind: number[]; // 0 = sem info
@@ -68,5 +69,5 @@ export interface BusData {
 
 export interface BakedCity {
   meta: CityMeta; roads: RoadsData; sectors: SectorsData; lots: LotsData;
-  footprints: FootprintsData; landuse: LanduseData; facilities: FacilitiesData; bus: BusData;
+  landuse: LanduseData; facilities: FacilitiesData; bus: BusData;
 }

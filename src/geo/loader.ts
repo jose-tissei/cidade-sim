@@ -1,6 +1,6 @@
 import type { BakedCity } from './types.ts';
 
-const FILES = ['meta', 'roads', 'sectors', 'lots', 'footprints', 'landuse', 'facilities', 'bus'] as const;
+const FILES = ['meta', 'roads', 'sectors', 'lots', 'landuse', 'facilities', 'bus'] as const;
 
 /** Carrega os JSON assados. `base` = URL (browser) ou diretório (node). */
 export async function loadCity(read: (name: string) => Promise<unknown>): Promise<BakedCity> {

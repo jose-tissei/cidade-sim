@@ -1,5 +1,6 @@
 import { loadCity, fetchReader } from './geo/loader.ts';
 import { createSimulation, type Simulation } from './sim/create.ts';
+import { fetchBuildings } from './predios/store.ts';
 import { UI } from './render/ui.ts';
 import { serialize, restore, baselineOf, type SaveFile } from './persistencia/save.ts';
 
@@ -15,10 +16,13 @@ async function boot() {
   await new Promise((r) => setTimeout(r, 30));
   let sim = createSimulation(city, { scale });
   let baseline = baselineOf(sim);
-  const ui = new UI($('base') as HTMLCanvasElement, $('dyn') as HTMLCanvasElement);
+  const store = fetchBuildings();
+  const ui = new UI($('base') as HTMLCanvasElement, $('dyn') as HTMLCanvasElement, $('gl') as HTMLCanvasElement, store);
   ui.init(); ui.bind(sim);
+  store.init().catch((e) => console.warn('prédios indisponíveis', e));
   ui.setSpeed(0);
   $('loading').style.display = 'none';
+  if (params.has('3d')) ui.set3d(true);
 
   ui.onSave = () => {
     const save = serialize(sim, baseline, baseline.facilities, baseline.lines);

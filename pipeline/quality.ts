@@ -93,7 +93,7 @@ Recorte: perímetro urbano (bbox ${c.roads ? '' : ''}[-52.075,-23.53,-51.855,-23
 - Footprints no recorte: **${p.footprintsOsm}** (área ${p.areaTotalHa} ha). O CNEFE tem **${p.cobertura.lotesResidenciaisCnefe}** lotes residenciais distintos / ${p.cobertura.domiciliosCnefe} domicílios.
 - **Cobertura**: só **${p.cobertura.lotesDentroDeFootprintOsmPct}%** dos lotes residenciais do CNEFE caem dentro de um footprint OSM (${p.cobertura.domiciliosEmLotesComFootprintPct}% dos domicílios). Mediana de footprints/lotes por setor: ${p.cobertura.razaoFootprintsPorLoteMedianaSetor}. ${p.cobertura.setoresUrbanosComMenosDe10PctPct}% dos setores urbanos têm <10% de cobertura; ${p.cobertura.setoresUrbanosSemNenhumFootprint} setores sem nenhum footprint.
 - Atributos: \`building:levels\` em **${p.comBuildingLevelsPct}%**, \`height\` em **${p.comHeightPct}%**, tipo específico (≠ yes) em **${p.tipoEspecificoPct}%**.
-- **Decisão**: footprints OSM NÃO servem como base de população. A distribuição de residentes usa os **lotes CNEFE** (pontos reais de endereço). Footprints OSM são só camada visual quando existem.
+- **Decisão**: footprints OSM NÃO servem como base de população. A distribuição de residentes usa os **lotes CNEFE** (pontos reais de endereço). A camada visual usa os contornos do Overture + alturas do Google 2.5D (pipeline/predios), não só o OSM medido aqui.
 
 ## Vias (OSM)
 - ${v.ways} ways → ${v.links} links / ${v.nos} nós, **${v.extensaoKm} km**; ${v.linksNaMaiorComponenteConexaPct}% dos links na maior componente fortemente conexa (o resto é descartado p/ garantir roteamento).

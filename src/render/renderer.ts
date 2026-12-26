@@ -2,6 +2,7 @@ import type { World } from '../sim/world.ts';
 import { Viewport } from './viewport.ts';
 import { LOT_KINDS } from '../geo/types.ts';
 import { ST } from '../agentes/agent-system.ts';
+import type { BuildingStore } from '../predios/store.ts';
 
 export type LayerId = 'trafego' | 'populacao' | 'cobertura' | 'atratividade';
 export interface RenderState {
@@ -15,10 +16,12 @@ export interface RenderState {
 }
 
 const LOT_COLOR = ['#8d99ae', '#a7b4d4', '#f0a24b', '#b07bd6', '#4da3ff', '#ff5d6c', '#c9c27a', '#555'];
+/** cor por uso (mesma ordem de USES em predios/store.ts) */
+const BUSE = ['#8d99ae', '#a7b4d4', '#f0a24b', '#b07bd6', '#4da3ff', '#ff5d6c', '#c9c27a', '#6b7484'];
 const BUCKET_COLOR = ['#3b4252', '#9ccf5b', '#f2d544', '#f28a2e', '#e63946', '#8b0a1a'];
 const WIDTH = [3.2, 3.0, 2.6, 2.0, 1.6, 1.2, 1.0, 0.8];
 
-function ramp(t: number): string { // 0..1 → azul-escuro→amarelo→vermelho
+export function ramp(t: number): string { // 0..1 → azul-escuro→amarelo→vermelho
   t = Math.max(0, Math.min(1, t));
   const r = Math.round(30 + 225 * Math.min(1, t * 1.6)), g = Math.round(40 + 190 * (t < 0.6 ? t / 0.6 : 1 - (t - 0.6) * 1.4)), b = Math.round(90 * (1 - t));
   return `rgb(${r},${Math.max(30, g)},${b})`;
@@ -32,7 +35,7 @@ export class Renderer {
   private roadBuckets: Int32Array[][] = [];
   private pt: [number, number] = [0, 0];
 
-  constructor(private base: HTMLCanvasElement, private dyn: HTMLCanvasElement, readonly vp: Viewport, private w: World) {
+  constructor(private base: HTMLCanvasElement, private dyn: HTMLCanvasElement, readonly vp: Viewport, private w: World, private store: BuildingStore | null = null) {
     this.bctx = base.getContext('2d')!; this.dctx = dyn.getContext('2d')!;
     this.roadsCache = document.createElement('canvas'); this.rctx = this.roadsCache.getContext('2d')!;
   }
@@ -45,7 +48,7 @@ export class Renderer {
   }
 
   frame(s: RenderState) {
-    const key = `${this.vp.version}|${s.layer}|${s.coverageType}|${this.w.services.version}|${s.showLots}|${Math.floor(this.w.clock.day / 5)}`;
+    const key = `${this.vp.version}|${s.layer}|${s.coverageType}|${this.w.services.version}|${s.showLots}|${s.showLots && this.vp.k >= 0.3 ? this.store?.version : 0}|${Math.floor(this.w.clock.day / 5)}`;
     if (key !== this.baseKey) { this.baseKey = key; this.drawBase(s); this.lastRoadsT = 0; }
     this.drawDynamic(s);
   }
@@ -106,8 +109,9 @@ export class Renderer {
     const vp = this.vp, lots = this.w.city.lots, k = vp.k;
     if (k < 0.1) return;
     const [bx0, by0, bx1, by1] = vp.bounds(20);
-    const pl = this.w.pop.places;
+    const real = !!this.store?.index;
     void s;
+    if (real && k >= 0.3) { this.drawBuildings(c, bx0, by0, bx1, by1); return; }
     if (k < 0.45) {
       const sz = k < 0.2 ? 1.5 : 2.2;
       for (let i = 0; i < lots.x.length; i++) {
@@ -122,7 +126,6 @@ export class Renderer {
     const idx: number[] = [];
     for (let i = 0; i < lots.x.length; i++) { const x = lots.x[i], y = lots.y[i]; if (x >= bx0 && x <= bx1 && y >= by0 && y <= by1) idx.push(i); }
     idx.sort((a, b) => lots.y[b] - lots.y[a]); // de trás para frente (norte → sul)
-    void pl;
     for (const i of idx) {
       const kind = lots.kind[i], n = lots.n[i];
       const foot = kind === 1 ? 16 : kind === 3 ? 26 : kind === 2 ? 14 : 10;
@@ -133,16 +136,31 @@ export class Renderer {
       c.fillStyle = LOT_COLOR[kind];
       c.fillRect(px - sz / 2, py - sz / 2 - hz, sz, sz * 0.8);
     }
-    // footprints OSM (contorno)
-    const F = this.w.city.footprints;
-    c.strokeStyle = 'rgba(230,230,230,0.5)'; c.lineWidth = 1;
-    for (let i = 0; i < F.levels.length; i++) {
-      const a = F.off[i], b = F.off[i + 1];
-      const x = F.ring[a * 2], y = F.ring[a * 2 + 1];
-      if (x < bx0 || x > bx1 || y < by0 || y > by1) continue;
-      c.beginPath();
-      for (let j = a; j < b; j++) { const X = vp.toScreenX(F.ring[j * 2]), Y = vp.toScreenY(F.ring[j * 2 + 1]); if (j === a) c.moveTo(X, Y); else c.lineTo(X, Y); }
-      c.closePath(); c.stroke();
+  }
+
+  /** contornos reais (Overture), com pseudo-altura: parede escura + telhado deslocado */
+  private drawBuildings(c: CanvasRenderingContext2D, bx0: number, by0: number, bx1: number, by1: number) {
+    const vp = this.vp, st = this.store!, k = vp.k, r = Math.hypot(bx1 - bx0, by1 - by0) / 2;
+    const path = (cl: { cx: number; cy: number; ring: Float32Array; off: Uint32Array }, b: number, up: number) => {
+      for (let i = cl.off[b]; i < cl.off[b + 1]; i++) { const X = vp.toScreenX(cl.cx + cl.ring[i * 2]), Y = vp.toScreenY(cl.cy + cl.ring[i * 2 + 1]) - up; if (i === cl.off[b]) c.moveTo(X, Y); else c.lineTo(X, Y); }
+      c.closePath();
+    };
+    const cells = st.request(st.keysNear(vp.cx, vp.cy, r)).sort((a, b) => b.cy - a.cy);
+    for (const cl of cells) {
+      const by: number[][] = BUSE.map(() => []); // por uso: um só fill para os baixos
+      const tall: number[] = [];
+      for (let b = 0; b < cl.n; b++) {
+        const x0 = cl.cx + cl.box[b * 4], y0 = cl.cy + cl.box[b * 4 + 1], x1 = cl.cx + cl.box[b * 4 + 2], y1 = cl.cy + cl.box[b * 4 + 3];
+        if (x1 < bx0 || x0 > bx1 || y1 < by0 || y0 > by1) continue;
+        if (cl.height[b] >= 10) tall.push(b); else by[cl.use[b]].push(b);
+      }
+      by.forEach((l, u) => { if (!l.length) return; c.fillStyle = shade(BUSE[u], 0.75); c.beginPath(); for (const b of l) path(cl, b, 0); c.fill(); });
+      tall.sort((a, b) => cl.box[b * 4 + 1] - cl.box[a * 4 + 1]);
+      for (const b of tall) {
+        const up = cl.height[b] * k * 0.4, col = BUSE[cl.use[b]];
+        c.fillStyle = shade(col, 0.5); c.beginPath(); for (let u = 0; u < up; u += Math.max(1, up / 12)) path(cl, b, u); c.fill('nonzero');
+        c.fillStyle = col; c.beginPath(); path(cl, b, up); c.fill();
+      }
     }
   }
 

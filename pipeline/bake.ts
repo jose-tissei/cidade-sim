@@ -157,7 +157,22 @@ const KIND_OF: Record<string, number> = { house: 1, residential: 1, detached: 1,
 
 // ---------------- 5. landuse ----------------
 const landuse: LanduseData = { kind: [], off: [0], ring: [] };
-for (const w of readJson(`${RAW}/osm/landuse.json`).elements as OsmWay[]) {
+/** junta os trechos "outer" de uma relação em anéis fechados (ilhas internas são ignoradas) */
+function outerRings(rel: any): { lat: number; lon: number }[][] {
+  const segs = (rel.members as any[]).filter((m) => m.type === 'way' && m.role !== 'inner' && m.geometry?.length > 1).map((m) => m.geometry.slice()), out: any[][] = [];
+  const same = (a: any, b: any) => a.lat === b.lat && a.lon === b.lon;
+  while (segs.length) {
+    const r = segs.pop()!;
+    for (let grew = true; grew && !same(r[0], r[r.length - 1]); ) {
+      grew = false;
+      for (let i = 0; i < segs.length; i++) { const g = segs[i], end = r[r.length - 1]; if (same(g[0], end)) r.push(...g.slice(1)); else if (same(g[g.length - 1], end)) r.push(...g.reverse().slice(1)); else continue; segs.splice(i, 1); grew = true; break; }
+    }
+    if (same(r[0], r[r.length - 1])) out.push(r);
+  }
+  return out;
+}
+const luRel = (readJson(`${RAW}/osm/landuse_rel.json`).elements as any[]).flatMap((r) => (r.type === 'way' ? [r] : outerRings(r).map((geometry) => ({ id: r.id, tags: r.tags, geometry }))));
+for (const w of [...readJson(`${RAW}/osm/landuse.json`).elements, ...luRel] as OsmWay[]) {
   if (!w.geometry || w.geometry.length < 4 || !w.tags) continue;
   const t = w.tags;
   const kind = t.landuse ?? (t.leisure ? 'leisure_' + t.leisure : t.natural ? 'natural_' + t.natural : null);
@@ -232,8 +247,10 @@ const meta: CityMeta = {
   sources: [
     { name: 'OpenStreetMap contributors', url: 'https://www.openstreetmap.org/copyright', license: 'ODbL' },
     { name: 'IBGE — Censo Demográfico 2022 (setores, CNEFE)', url: 'https://www.ibge.gov.br', license: 'dados abertos IBGE' },
+    { name: 'Overture Maps Foundation — Buildings (OSM, Google, Microsoft)', url: 'https://overturemaps.org', license: 'ODbL' },
+    { name: 'Google Open Buildings 2.5D Temporal (alturas, 2023)', url: 'https://sites.research.google/gr/open-buildings/temporal/', license: 'CC BY 4.0' },
   ],
 };
 const put = (n: string, o: unknown) => { const s = JSON.stringify(o); writeFileSync(`${OUT}/${n}.json`, s); console.log(`  ${n}.json ${(s.length / 1e6).toFixed(2)} MB`); };
-put('meta', meta); put('roads', roads); put('sectors', sectors); put('lots', lots); put('footprints', fp); put('landuse', landuse); put('facilities', fac); put('bus', bus);
+put('meta', meta); put('roads', roads); put('sectors', sectors); put('lots', lots); put('landuse', landuse); put('facilities', fac); put('bus', bus);
 console.log('bake ok');

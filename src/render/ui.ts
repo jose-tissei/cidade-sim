@@ -5,11 +5,16 @@ import { Viewport } from './viewport.ts';
 import { SPEEDS } from '../core/clock.ts';
 import { ROAD_CLASSES } from '../geo/types.ts';
 import { SERVICE_LABEL } from '../servicos/services-system.ts';
+import { GEOM_SRC, HEIGHT_SRC, USES, type BuildingCell, type BuildingStore } from '../predios/store.ts';
+import type { Renderer3D } from '../render3d/renderer3d.ts';
+import type { ColorMode } from '../render3d/buildings-mesh.ts';
 import { FISCAL } from '../economia/params.ts';
 
 type Tool = 'inspect' | 'close' | 'bus' | 'service0' | 'service1' | 'service2';
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const fmt = (n: number) => Math.round(n).toLocaleString('pt-BR');
+/** Catedral: destino ao abrir o 3D a partir da vista geral (m, projeção local) */
+const CENTRO: [number, number] = [2720, 1560];
 const money = (v: number) => (v < 0 ? '-' : '') + 'R$ ' + (Math.abs(v) / 1e6).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' mi';
 
 /** UI: ferramentas de intervenção, painéis de métricas e controles de tempo. Não contém regra de simulação. */
@@ -22,14 +27,17 @@ export class UI {
   private sim!: Simulation;
   private lastPanel = 0;
   private logLen = 0;
+  /** vista 3D: criada na primeira vez que é ligada (Three.js carrega sob demanda) */
+  r3: Renderer3D | null = null; is3d = false;
   onSave: () => void = () => {}; onLoad: (f: File) => void = () => {};
 
-  constructor(private base: HTMLCanvasElement, private dyn: HTMLCanvasElement) {}
+  constructor(private base: HTMLCanvasElement, private dyn: HTMLCanvasElement, private glc: HTMLCanvasElement, private store: BuildingStore) {}
 
   bind(sim: Simulation) {
     this.sim = sim; this.iv = new Interventions(sim.engine);
     const { world } = sim;
-    this.renderer = new Renderer(this.base, this.dyn, this.vp, world);
+    this.renderer = new Renderer(this.base, this.dyn, this.vp, world, this.store);
+    this.r3?.bind(world);
     const ext = world.city.meta.extent;
     this.resize();
     this.vp.fit(ext.minX, ext.minY, ext.maxX, ext.maxY);
@@ -69,16 +77,22 @@ export class UI {
     $('save').onclick = () => this.onSave();
     $('load').onclick = () => $('file').click();
     $('file').onchange = (e) => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) this.onLoad(f); };
+    $('btn3d').onclick = () => this.set3d(!this.is3d);
+    ($('bcolor') as HTMLSelectElement).onchange = (e) => { this.r3?.setColorMode((e.target as HTMLSelectElement).value as ColorMode); this.buildLegend(); };
+    $('rotL').onclick = () => this.r3?.rotate(-30, 0); $('rotR').onclick = () => this.r3?.rotate(30, 0);
+    $('tiltU').onclick = () => this.r3?.rotate(0, 12); $('tiltD').onclick = () => this.r3?.rotate(0, -12);
     // ponteiro unificado (mouse + toque): 1 dedo/botão = arrastar ou tocar; 2 dedos = pinça (zoom + mover)
-    const c = this.dyn;
+    const c = $('stage');
     const pts = new Map<number, { x: number; y: number }>();
     let tap: { x: number; y: number; moved: boolean; t: number } | null = null;
-    let pinch: { d: number; cx: number; cy: number } | null = null;
+    let pinch: { a: number; d: number; cx: number; cy: number } | null = null;
     const rel = (e: PointerEvent) => { const r = c.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
-    const pinchState = () => { const [a, b] = [...pts.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 }; };
-    c.addEventListener('wheel', (e) => { e.preventDefault(); this.vp.zoomAt(e.offsetX, e.offsetY, e.deltaY < 0 ? 1.2 : 1 / 1.2); }, { passive: false });
+    const pinchState = () => { const [a, b] = [...pts.values()]; return { a: Math.atan2(b.y - a.y, b.x - a.x), d: Math.hypot(a.x - b.x, a.y - b.y) || 1, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 }; };
+    c.addEventListener('wheel', (e) => { e.preventDefault(); const r = c.getBoundingClientRect(); this.zoomAt(e.clientX - r.left, e.clientY - r.top, e.deltaY < 0 ? 1.2 : 1 / 1.2); }, { passive: false });
+    c.addEventListener('contextmenu', (e) => e.preventDefault());
+    let rot = false;
     c.addEventListener('pointerdown', (e) => {
-      c.setPointerCapture(e.pointerId); pts.set(e.pointerId, rel(e));
+      c.setPointerCapture(e.pointerId); pts.set(e.pointerId, rel(e)); rot = e.button === 2 || e.ctrlKey || e.shiftKey;
       if (pts.size === 1) tap = { ...rel(e), moved: false, t: performance.now() };
       else { tap = null; pinch = pinchState(); }
     });
@@ -88,19 +102,22 @@ export class UI {
       const prev = pts.get(e.pointerId)!; pts.set(e.pointerId, p);
       if (pts.size >= 2 && pinch) {
         const n = pinchState();
-        this.vp.pan(n.cx - pinch.cx, n.cy - pinch.cy);
-        this.vp.zoomAt(n.cx, n.cy, n.d / pinch.d);
+        if (this.is3d && this.r3) { // 3D: girar os dedos = rotação; arrastar os dois na vertical = inclinação
+          let da = ((n.a - pinch.a) * 180) / Math.PI; if (da > 180) da -= 360; if (da < -180) da += 360;
+          this.r3.rotate(-da, (pinch.cy - n.cy) * 0.3);
+        } else this.vp.pan(n.cx - pinch.cx, n.cy - pinch.cy);
+        this.zoomAt(n.cx, n.cy, n.d / pinch.d);
         pinch = n; return;
       }
       if (tap) {
         if (Math.abs(p.x - tap.x) + Math.abs(p.y - tap.y) > (e.pointerType === 'mouse' ? 3 : 10)) tap.moved = true;
-        if (tap.moved) this.vp.pan(p.x - prev.x, p.y - prev.y);
+        if (tap.moved) { if (!(this.is3d && this.r3)) this.vp.pan(p.x - prev.x, p.y - prev.y); else if (rot) this.r3.rotate((p.x - prev.x) * 0.35, (prev.y - p.y) * 0.3); else this.r3.pan(prev.x, prev.y, p.x, p.y); }
       }
     });
     const end = (e: PointerEvent) => {
       const t = tap; pts.delete(e.pointerId);
       if (pts.size < 2) pinch = null;
-      if (e.type === 'pointerup' && t && !t.moved && pts.size === 0) { tap = null; this.click(t.x, t.y); }
+      if (e.type === 'pointerup' && t && !t.moved && pts.size === 0 && !rot) { tap = null; this.click(t.x, t.y); }
       if (pts.size === 0) tap = null;
     };
     c.addEventListener('pointerup', end); c.addEventListener('pointercancel', end);
@@ -113,9 +130,40 @@ export class UI {
     });
   }
 
+  private zoomAt(x: number, y: number, f: number) { if (this.is3d && this.r3) this.r3.zoomAt(x, y, f); else this.vp.zoomAt(x, y, f); }
+
+  /** liga/desliga a vista 3D mantendo o lugar do mapa */
+  async set3d(on: boolean) {
+    const b = $('btn3d') as HTMLButtonElement;
+    if (on && !this.r3) {
+      b.textContent = '…'; b.disabled = true;
+      try {
+        const { Renderer3D } = await import('../render3d/renderer3d.ts');
+        if (!this.store.index) await this.store.init();
+        this.r3 = new Renderer3D(this.glc, this.vp, this.store); this.r3.bind(this.sim.world);
+      } catch (e) { console.error(e); this.r3 = null; $('help').textContent = 'Não foi possível abrir o 3D neste navegador (WebGL 2 indisponível ou dados de prédios ausentes).'; b.textContent = '🏙 3D'; b.disabled = false; return; }
+      b.disabled = false;
+    }
+    this.is3d = on; b.textContent = on ? '🗺 2D' : '🏙 3D';
+    document.body.classList.toggle('is3d', on);
+    if (on && this.vp.k < 0.3) { const v = this.vp, whole = v.k < 0.08; if (whole) { v.cx = CENTRO[0]; v.cy = CENTRO[1]; } v.k = 0.75; } // da vista geral, desce no centro
+    this.resize(); this.buildLegend();
+  }
+
+  private showBuilding(h: { cell: BuildingCell; b: number }) {
+    const { cell: c, b } = h, box = $('road'), nm = this.store.name(c, b), e = c.heightSrc[b];
+    let area = 0; for (let i = c.off[b], j = c.off[b + 1] - 1; i < c.off[b + 1]; j = i++) area += c.ring[j * 2] * c.ring[i * 2 + 1] - c.ring[i * 2] * c.ring[j * 2 + 1];
+    box.style.display = 'block'; box.innerHTML = '';
+    const t = document.createElement('b'); t.textContent = nm || 'Prédio'; box.append(t); // nome vem do OSM: texto, nunca HTML
+    const kv = (k: string, v: string) => { const d = document.createElement('div'); d.className = 'kv'; const a = document.createElement('span'), z = document.createElement('b'); a.textContent = k; z.textContent = v; z.style.textAlign = 'right'; d.append(a, z); box.append(d); };
+    kv('Altura', `${e === 0 ? '' : '~'}${c.height[b].toLocaleString('pt-BR')} m`); kv('Origem da altura', HEIGHT_SRC[e]); kv('Uso', USES[c.use[b]]); kv('Área do contorno', fmt(Math.abs(area) / 2) + ' m²'); kv('Contorno', GEOM_SRC[c.geomSrc[b]]);
+    if (matchMedia('(max-width: 760px)').matches && !$('left').classList.contains('open')) $('pbL').click();
+  }
+
   private resize() {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     this.renderer?.resize(window.innerWidth, window.innerHeight, dpr);
+    this.r3?.resize(window.innerWidth, window.innerHeight, dpr);
     this.vp.w = window.innerWidth; this.vp.h = window.innerHeight; this.vp.version++;
   }
 
@@ -133,7 +181,7 @@ export class UI {
     if (t !== 'inspect') $('road').style.display = 'none';
   }
 
-  private worldAt(sx: number, sy: number): [number, number] { return [this.vp.toWorldX(sx), this.vp.toWorldY(sy)]; }
+  private worldAt(sx: number, sy: number): [number, number] { return this.is3d && this.r3 ? this.r3.ground(sx, sy) : [this.vp.toWorldX(sx), this.vp.toWorldY(sy)]; }
 
   private hover(sx: number, sy: number) {
     const [x, y] = this.worldAt(sx, sy);
@@ -146,6 +194,7 @@ export class UI {
     const [x, y] = this.worldAt(sx, sy);
     const w = this.sim.world, g = w.graph;
     if (this.tool === 'inspect') {
+      if (this.is3d && this.r3) { const h = this.r3.pickBuilding(sx, sy); this.r3.select(h); if (h) { this.state.selectedLink = -1; this.showBuilding(h); return; } }
       const l = g.nearestLink(x, y, 14 / this.vp.k);
       this.state.selectedLink = l; this.renderRoad();
     } else if (this.tool === 'close') {
@@ -212,6 +261,13 @@ export class UI {
 
   private buildLegend() {
     const L = $('legend');
+    const bc = ($('bcolor') as HTMLSelectElement).value;
+    if (this.is3d && bc !== 'realista') {
+      const sw = (c: string, t: string) => `<span><i style="background:${c}"></i>${t}</span>`;
+      L.innerHTML = bc === 'uso' ? USES.map((u, i) => sw(['#e8c77a', '#5b8def', '#f08a3c', '#a06bd0', '#38b2ac', '#ef5b6a', '#d6d05a', '#8b93a1'][i], u)).join('')
+        : bc === 'origem' ? 'Altura: ' + HEIGHT_SRC.map((u, i) => sw(['#3fbf7f', '#4da3ff', '#f2b544', '#e0566a'][i], u)).join('') : sw('#38649e', 'baixo') + sw('#9fc060', 'médio') + sw('#fb9a40', 'torre');
+      return;
+    }
     const rampHtml = '<i style="background:linear-gradient(90deg,rgb(30,40,90),rgb(255,230,60),rgb(255,60,30));width:70px"></i>';
     if (this.state.layer === 'trafego') L.innerHTML = ['#3b4252:fluido', '#9ccf5b:leve', '#f2d544:moderado', '#f28a2e:lento', '#e63946:congestionado', '#8b0a1a:parado'].map((s) => `<span><i style="background:${s.split(':')[0]}"></i>${s.split(':')[1]}</span>`).join('') + '<span style="color:#fff">▪ carro</span><span style="color:#5ee7ff">▪ a pé</span><span style="color:#ff4fd8">▪ ônibus</span>';
     else if (this.state.layer === 'populacao') L.innerHTML = `baixa ${rampHtml} alta densidade (hab/ha)`;
@@ -221,7 +277,7 @@ export class UI {
 
   /** chamado a cada frame */
   frame() {
-    this.renderer.frame(this.state);
+    if (this.is3d && this.r3) this.r3.frame(this.state, this.sim.engine.clock.paused ? 0 : this.sim.engine.lead); else this.renderer.frame(this.state);
     const now = performance.now();
     if (now - this.lastPanel > 250) { this.lastPanel = now; this.panels(); }
   }

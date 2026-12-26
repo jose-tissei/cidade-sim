@@ -372,8 +372,8 @@ export class AgentSystem implements System<World> {
 
   // ---------------- consultas p/ render e métricas ----------------
   /** itera agentes em movimento visível (carro / a pé) */
-  forEachMoving(fn: (x: number, y: number, mode: number, a: number) => void) {
-    const p: [number, number] = [0, 0], t = this.w.clock.t;
+  forEachMoving(fn: (x: number, y: number, mode: number, a: number) => void, lead = 0) {
+    const p: [number, number] = [0, 0], t = this.w.clock.t + lead;
     const { traffic } = this.w;
     for (let a = 0; a < this.n; a++) {
       const s = this.state[a];

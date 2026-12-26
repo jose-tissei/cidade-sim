@@ -40,6 +40,8 @@ const bb = (a: number, b: number, c: number, d: number) => `(${b},${a},${d},${c}
 await overpass('roads', `${H};way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link)$"]${bb(w, s, e, n)};out geom tags;`);
 await overpass('signals', `${H};node["highway"="traffic_signals"]${bb(w, s, e, n)};out body;`);
 await overpass('landuse', `${H};(way["landuse"]${bb(w, s, e, n)};way["leisure"~"park|pitch|stadium"]${bb(w, s, e, n)};way["natural"~"water|wood"]${bb(w, s, e, n)};);out geom tags;`);
+// matas e parques mapeados como multipolígono (ex.: Bosque dos Pioneiros), fora da consulta de ways
+await overpass('landuse_rel', `${H};(relation["type"="multipolygon"]["landuse"~"forest|grass|recreation_ground|reservoir|cemetery"]${bb(w, s, e, n)};relation["type"="multipolygon"]["leisure"~"park|nature_reserve"]${bb(w, s, e, n)};relation["type"="multipolygon"]["natural"~"water|wood"]${bb(w, s, e, n)};relation["type"="boundary"]["leisure"="nature_reserve"]${bb(w, s, e, n)};way["leisure"="nature_reserve"]${bb(w, s, e, n)};);out geom;`);
 await overpass('pois', `${H};(nwr["amenity"~"^(school|kindergarten|college|university|hospital|clinic|doctors|police|fire_station|bus_station|marketplace|townhall|library|place_of_worship|restaurant|bank|pharmacy|fuel|cinema|theatre)$"]${bb(w, s, e, n)};nwr["shop"]${bb(w, s, e, n)};nwr["office"]${bb(w, s, e, n)};nwr["healthcare"]${bb(w, s, e, n)};);out center tags;`);
 await overpass('bus', `${H};(relation["route"="bus"]${bb(w, s, e, n)};node["highway"="bus_stop"]${bb(w, s, e, n)};);out geom;`);
 // prédios em grade 3x3 para não estourar timeout/memória

@@ -1,20 +1,34 @@
 # Cidade-Sim — POC de simulador de cidade com Maringá/PR real
 
-Simulador estilo *Cities: Skylines*, foco em **sistemas** (não em gráficos): OSM + IBGE (Censo 2022: setores e CNEFE) + simulação própria em TypeScript, modular. Roda no navegador (canvas 2D). Trânsito é **simulado** (Waze não tem API pública).
-Atribuição visível na UI: © OpenStreetMap contributors (ODbL) · © IBGE.
+Simulador estilo *Cities: Skylines*, foco em **sistemas** (não em gráficos): OSM + IBGE (Censo 2022: setores e CNEFE) + simulação própria em TypeScript, modular. Roda no navegador (mapa 2D em canvas, ou cidade em 3D com Three.js). Trânsito é **simulado** (Waze não tem API pública).
+Atribuição visível na UI: © OpenStreetMap contributors e Overture Maps (ODbL) · © Google Open Buildings (CC BY 4.0) e Microsoft · © IBGE.
 
 ## Como rodar
 ```bash
 npm install
 npm run dev            # http://localhost:5173  (dados assados já em public/data)
-npm test               # 14 testes (core, grafo, roteamento, tráfego, integração, persistência)
+npm test               # 19 testes (core, prédios, grafo, roteamento, tráfego, integração, persistência)
 npx tsx scripts/bench.ts 24 6   # benchmark headless: 24 h simuladas, escala 6
 npx tsx scripts/ab-demo.ts      # A/B: fechar a via mais carregada às 06:00
 # Rebaixar/regerar os dados (offline, reprodutível; Overpass + FTP do IBGE):
 npm run data           # = data:osm + data:ibge + data:bake  (gera public/data/*.json, quality.json, docs/QUALIDADE-DADOS.md)
+# Prédios (contorno + altura): Python, ver pipeline/predios/README.md
+npm run data:predios
 npm run build          # build de produção
 ```
 Uso: abrir → **60×** (ou Espaço) → ver carros/ônibus/pedestres; comece às 05:30, pico 07–08h. Camada Tráfego mostra vias por congestionamento. Query `?scale=10` = menos agentes (1 agente = 10 pessoas).
+
+**3D:** botão **🏙 3D** (ou `?3d` na URL). Arrastar = mover, roda = zoom, botão direito (ou Ctrl/Shift) + arrastar = girar e inclinar; no celular, dois dedos dão zoom, giram e inclinam. Clique num prédio para ver altura, uso e **de onde veio cada dado**. O seletor "Prédios" colore por uso, altura ou origem da altura.
+
+## Prédios: o que é real e o que não é
+| | fonte | situação |
+|---|---|---|
+| Contorno | Overture Maps 2026-12-16 (OSM + Google + Microsoft) | 229.221 prédios (o OSM sozinho tinha 8.230); 99,6% dos endereços do CNEFE têm um prédio a até 25 m |
+| Altura | Google Open Buildings 2.5D (2023) | 96% medida por satélite, 0,2% OSM, 3,8% estimada ou suposta |
+| Uso | OSM + CNEFE | conhecido em 34% dos prédios |
+| Telhado, cor, janelas, árvores | gerados por regra | **ilustrativos**, não são dado |
+
+Erro mediano da altura por satélite contra a do OSM: 3,0 m (prédios < 12 m, n=95), 7,5 m (12–30 m, n=103) e 12,3 m (≥ 30 m, n=266). Prédios posteriores a 2023 podem faltar ou estar baixos (ex.: Ed. Wyou, 81 m, não tem sinal no satélite). Só a Catedral tem modelo próprio.
 
 ## Recorte e escala
 Perímetro urbano do município (772 setores urbanos, bbox −52.075,−23.53,−51.855,−23.35; exclui 21 setores rurais ≈0,1% da população): **população total 409.657 = Censo 2022** (conferido com CSV do IBGE). 3.037 km de vias, 17,8 mil nós. Agentes agregados: 1 agente = 6 pessoas (~68 mil agentes).
@@ -30,7 +44,9 @@ Perímetro urbano do município (772 setores urbanos, bbox −52.075,−23.53,�
 | `transporte-publico` | linhas OSM, ônibus, embarque/desembarque |
 | `economia` | RCI, atratividade, crescimento, orçamento |
 | `servicos` | cobertura por tempo de viagem |
-| `render` | canvas, camadas, painéis, ferramentas |
+| `render` | canvas 2D, camadas, painéis, ferramentas |
+| `predios` | prédios reais por célula de 1 km, carregados sob demanda |
+| `render3d` | cidade em 3D (Three.js, carregado só ao abrir) |
 | `persistencia` | salvar/carregar |
 `src/sim/` = raiz de composição (`create.ts`), `World` e ações do jogador (`interventions.ts`). `pipeline/` = download + bake + qualidade. Detalhes: [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
 
@@ -42,15 +58,16 @@ Perímetro urbano do município (772 setores urbanos, bbox −52.075,−23.53,�
 - Intervenções: **fechar rua** (raio 1,5 km, mesmo nome), editar velocidade/faixas de trecho, **nova linha de ônibus**, **nova escola/saúde/segurança** (cobertura antes→depois, custo no orçamento).
 - Economia: demanda RCI, atratividade por bairro, crescimento populacional, orçamento diário.
 - Salvar/carregar.
+- Cidade em 3D com prédios reais, sombras (computador), dia/noite pelo relógio da simulação e trânsito em movimento.
 
 ## Desempenho
-Headless (Node 24): dia inteiro (24 h simuladas) em ~29 s ≈ **1.600–3.000× tempo real** com ~68 mil agentes; o tráfego custa ≈ todo o tempo (A* ≈ 0,3–0,7 ms/rota; ~700 nós expandidos). Render: camada dinâmica ≈ 0,5 ms/frame; base ≈ 16 ms só ao mover/zoom. *Não medi FPS real no navegador visível* (a aba de teste estava em segundo plano); o `Engine.advance` limita a simulação a ~10 ms/frame.
+Headless (Node 24): dia inteiro (24 h simuladas) em ~29 s ≈ **1.600–3.000× tempo real** com ~68 mil agentes; o tráfego custa ≈ todo o tempo (A* ≈ 0,3–0,7 ms/rota; ~700 nós expandidos). Render: camada dinâmica ≈ 0,5 ms/frame; base ≈ 16 ms só ao mover/zoom. 3D em Chrome headless com RTX 4070: 94 fps com 8,1 mi de triângulos; janela de celular 390×844 emulada na mesma GPU: 100 fps. **Não medido em celular real.** O `Engine.advance` limita a simulação a ~10 ms/frame.
 
 ## Resultado do A/B (scripts/ab-demo.ts, seed fixa)
 Fechando a Av. Colombo (trechos num raio de 1,5 km) às 06:00: desvios de rota 452 → 782; km de vias arteriais lentas 7–9h 1,92 → 2,14; tempo médio de carro ≈ inalterado (8,3 vs 8,1 min). O efeito **local** é claro; o efeito agregado é pequeno e dentro do ruído estocástico (a malha viária de Maringá é bem redundante no modelo). Não afirme mais que isso.
 
 ## Qualidade dos dados — resumo (completo em docs/QUALIDADE-DADOS.md)
-- **Prédios OSM: péssimo.** Só 8.230 footprints no perímetro urbano (502 ha) para ~121 mil lotes residenciais distintos / 178 mil domicílios no CNEFE: **0,4% dos lotes caem dentro de um footprint (2,1% dos domicílios)**; 79% dos setores urbanos <10% de cobertura; 332 setores sem nenhum prédio. `building:levels` em 5,3%, `height` em 4,5%, tipo específico em 46%. **Decisão:** população e empregos vêm do **CNEFE** (pontos de endereço), footprints OSM só como camada visual.
+- **Prédios OSM: péssimo.** Só 8.230 footprints no perímetro urbano (502 ha) para ~121 mil lotes residenciais distintos / 178 mil domicílios no CNEFE: **0,4% dos lotes caem dentro de um footprint (2,1% dos domicílios)**; 79% dos setores urbanos <10% de cobertura; 332 setores sem nenhum prédio. `building:levels` em 5,3%, `height` em 4,5%, tipo específico em 46%. **Decisão:** população e empregos vêm do **CNEFE** (pontos de endereço), e a camada visual usa Overture + Google 2.5D.
 - **Vias OSM: boa conectividade, atributos fracos.** 12.221 ways / 27.188 links / 3.037 km; 99,8% na maior componente fortemente conexa; `lanes` em 20,1%, `maxspeed` em 24%, `oneway` explícito em 36,3% (+174 implícitos), `name` 87,5%, `surface` 35,5%. Faltantes = defaults por classe (estimativas). 574 semáforos mapeados.
 - **IBGE:** setores somam exatamente 409.657; domicílios IBGE × CNEFE por setor r = 0,983.
 - **Ônibus:** 244 relações route=bus (88 linhas distintas, ~32 paradas); sem horários no OSM.
@@ -63,17 +80,17 @@ Fechando a Av. Colombo (trechos num raio de 1,5 km) às 06:00: desvios de rota 4
 - Ônibus sem baldeação/tarifa; horários inventados; linhas circulares OSM podem ter sentido ambíguo.
 - Congestionamento não calibrado contra contagens reais; parâmetros fiscais ilustrativos; escala 6 introduz granularidade (agente = 6 pessoas).
 - Crescimento só populacional (não altera prédios/altura); persistência não guarda veículos em trânsito.
-- Footprints multipolígono (relations) do OSM não foram baixados.
-- FPS no navegador não medido em aba visível.
+- Terreno plano no 3D (sem relevo); prédio é um volume único, sem recuos; pátios internos são ignorados.
+- 3D não testado em celular real.
 
 ## Próximos passos por subsistema
 - **core:** mover a simulação para Web Worker (Float32Array de posições); replay/determinismo checksum.
-- **geo:** relações multipolígono de prédios; restrições de conversão e `turn:lanes`; ligar vias por hierarquia (CH) para A* mais rápido.
+- **geo:** restrições de conversão e `turn:lanes`; ligar vias por hierarquia (CH) para A* mais rápido.
 - **populacao:** pirâmide etária por setor (`Agregados_por_setores_demografia`) e renda; domicílios vagos do CNEFE; porte real de empregos (RAIS/CAGED se disponível).
 - **agentes:** baldeação, atividades encadeadas, horários de escola por rede (municipal/estadual), motorista × passageiro, bicicleta.
 - **trafego:** fila física com spillback; fases de semáforo; calibrar com contagens/ SUMO; roteamento por equilíbrio (iterar dias, como MATSim).
 - **transporte-publico:** GTFS real da prefeitura, tarifa, frota limitada, terminais integrados.
 - **economia:** crescimento de lotes/níveis, zoneamento do jogador, impostos configuráveis, valor da terra.
 - **servicos:** lotação, raio por tipo, hospitais de referência, bombeiros separados de polícia.
-- **render:** MapLibre com camada de base, extrusão real dos footprints, desenho de linhas mais claro, tooltips.
+- **render / render3d:** relevo, modelos próprios de mais marcos, árvores nas posições reais, desenho de linhas mais claro, tooltips.
 - **persistencia:** salvar veículos em trânsito; múltiplos slots (IndexedDB).

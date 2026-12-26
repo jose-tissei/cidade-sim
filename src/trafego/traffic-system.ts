@@ -218,5 +218,17 @@ export class TrafficSystem implements System<World> {
   private done: number[] = []; private blocked: number[] = [];
 
   /** (x,y) do veículo */
+  /** pose para render: posição extrapolada `lead` s à frente do último passo, com direção unitária e se está parado na fila */
+  pose(id: number, lead: number, out: { x: number; y: number; dx: number; dy: number; e: number; queued: boolean }) {
+    const e = this.vPath[id]![this.vIdx[id]], len = this.g.eLen[e], off = this.vOff[id];
+    const d = Math.min(len, off + Math.max(0, lead - this.vHold[id]) * this.vNow[e]);
+    const a = this.pa, b = this.pb, s = Math.min(4, len / 2), d0 = Math.min(d, len - s);
+    this.g.pointAt(e, d, a); out.x = a[0]; out.y = a[1];
+    this.g.pointAt(e, d0, a); this.g.pointAt(e, d0 + s, b);
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    out.dx = (b[0] - a[0]) / L; out.dy = (b[1] - a[1]) / L; out.e = e; out.queued = off >= len;
+  }
+  private pa: [number, number] = [0, 0]; private pb: [number, number] = [0, 0];
+
   position(id: number, out: [number, number]) { this.g.pointAt(this.vPath[id]![this.vIdx[id]], this.vOff[id], out); }
 }

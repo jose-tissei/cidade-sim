@@ -1,6 +1,6 @@
 # Qualidade dos dados — Maringá/PR
 
-> Gerado automaticamente por `npm run data` (pipeline/quality.ts) em 2026-12-25T12:44:58.386Z. Não editar à mão.
+> Gerado automaticamente por `npm run data` (pipeline/quality.ts) em 2026-12-26T12:02:09.224Z. Não editar à mão.
 
 Recorte: perímetro urbano (bbox [-52.075,-23.53,-51.855,-23.35]) — ver README. Fontes: OpenStreetMap (Overpass), IBGE Censo 2022 (setores + CNEFE).
 
@@ -13,7 +13,7 @@ Recorte: perímetro urbano (bbox [-52.075,-23.53,-51.855,-23.35]) — ver README
 - Footprints no recorte: **8230** (área 502.03 ha). O CNEFE tem **121405** lotes residenciais distintos / 178097 domicílios.
 - **Cobertura**: só **0.4%** dos lotes residenciais do CNEFE caem dentro de um footprint OSM (2.1% dos domicílios). Mediana de footprints/lotes por setor: 0.005. 79.4% dos setores urbanos têm <10% de cobertura; 332 setores sem nenhum footprint.
 - Atributos: `building:levels` em **5.3%**, `height` em **4.5%**, tipo específico (≠ yes) em **46%**.
-- **Decisão**: footprints OSM NÃO servem como base de população. A distribuição de residentes usa os **lotes CNEFE** (pontos reais de endereço). Footprints OSM são só camada visual quando existem.
+- **Decisão**: footprints OSM NÃO servem como base de população. A distribuição de residentes usa os **lotes CNEFE** (pontos reais de endereço). A camada visual usa os contornos do Overture + alturas do Google 2.5D (pipeline/predios), não só o OSM medido aqui.
 
 ## Vias (OSM)
 - 12221 ways → 27188 links / 17767 nós, **3037 km**; 99.8% dos links na maior componente fortemente conexa (o resto é descartado p/ garantir roteamento).

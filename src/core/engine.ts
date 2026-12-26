@@ -44,6 +44,9 @@ export class Engine<W> {
   /** realinha detectores de virada (minuto/hora/dia) após alterar o relógio (carregar jogo) */
   resync() { this.lastDay = this.clock.day; this.lastHour = Math.floor(this.clock.hour); this.lastMin = this.clock.minuteOfDay; this.acc = 0; }
 
+  /** segundos simulados já decorridos desde o último passo (0..10) — só para o render extrapolar posições */
+  get lead() { return Math.min(this.acc, STEP_S); }
+
   setSpeed(speed: number) { this.clock.speed = speed; this.clock.paused = speed === 0; this.bus.emit('speed', { speed }); }
 
   /** avança por tempo real `realDt` (s) respeitando orçamento de CPU (ms). Retorna passos executados. */
