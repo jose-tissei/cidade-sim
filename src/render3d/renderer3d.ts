@@ -5,7 +5,8 @@ import { Viewport } from '../render/viewport.ts';
 import { buildingAt, type BuildingCell, type BuildingStore } from '../predios/store.ts';
 import { JAM_M, VK } from '../trafego/traffic-system.ts';
 import { buildCellGeometry, buildingMaterial, cathedral, type ColorMode } from './buildings-mesh.ts';
-import { flatMat, LANE, linkWidth, polysGeometry, ribbon, RoadMesh } from './ground.ts';
+import { flatMat, LANE, linkWidth, polysGeometry, ribbon } from './ground.ts';
+import { RoadMesh } from './roads-mesh.ts';
 
 const RAD = Math.PI / 180, FOV = 38;
 const MOBILE = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
@@ -48,7 +49,7 @@ export class Renderer3D {
   bind(w: World) {
     this.world = w;
     for (const o of this.statics) { this.scene.remove(o); (o as THREE.Mesh).geometry?.dispose(); }
-    this.statics = []; this.overlayKey = this.sectorsKey = ''; this.linksOf.clear(); this.parks.clear(); this.selected = null;
+    this.roads?.dispose(); this.statics = []; this.overlayKey = this.sectorsKey = ''; this.linksOf.clear(); this.parks.clear(); this.selected = null;
     for (const k of [...this.cells.keys()]) this.drop(k);
     const flat = (g: THREE.BufferGeometry, order: number) => { const m = new THREE.Mesh(g, flatMat({ vertexColors: true })); m.renderOrder = order; m.receiveShadow = true; m.frustumCulled = false; this.scene.add(m); this.statics.push(m); return m; };
     const base = new THREE.PlaneGeometry(9e4, 9e4).rotateX(-Math.PI / 2), pl = new THREE.Mesh(base, flatMat({ color: '#8c9668' })); pl.renderOrder = -100; pl.receiveShadow = true; this.scene.add(pl); this.statics.push(pl);
@@ -58,11 +59,11 @@ export class Renderer3D {
     const pick = (k: string) => cols.findIndex(([r]) => r.test(k)), ids = L.kind.map((_, i) => i).filter((i) => pick(L.kind[i]) >= 0).sort((a, b) => pick(L.kind[b]) - pick(L.kind[a]));
     // ordem: zonas amplas embaixo, mata e água por cima
     flat(polysGeometry(L.ring, L.off, ids, (i) => new THREE.Color(cols[pick(L.kind[i])][1])), -80);
-    this.roads = new RoadMesh(w); this.scene.add(this.roads.mesh); this.statics.push(this.roads.mesh); this.roadsT = 0;
+    this.roads = new RoadMesh(w); this.scene.add(this.roads.group); this.statics.push(this.roads.group); this.roadsT = 0;
     // semáforo na faixa de retenção, à direita de quem chega
     const p: [number, number] = [0, 0], q: [number, number] = [0, 0]; this.poles = [];
     for (const A of w.traffic.nodes.approaches) for (const e of A) {
-      const G = w.graph, L = G.eLen[e], at = Math.max(L * 0.5, L - 9); G.pointAt(e, at, p); G.pointAt(e, Math.max(0, at - 4), q);
+      const G = w.graph, L = G.eLen[e], at = Math.max(L * 0.4, L - this.roads.stopDist(e)); G.pointAt(e, at, p); G.pointAt(e, Math.max(0, at - 4), q);
       const d = Math.hypot(p[0] - q[0], p[1] - q[1]) || 1, dx = (p[0] - q[0]) / d, dy = (p[1] - q[1]) / d, off = linkWidth(w, G.eLink[e]) / 2 + 0.7;
       this.poles.push({ e, x: p[0] + dy * off, y: p[1] - dx * off, dx, dy });
     }
@@ -193,10 +194,10 @@ export class Renderer3D {
   private plant(c: BuildingCell): THREE.InstancedMesh | null {
     const g = this.world.graph, d = g.data, P: number[] = [];
     for (const l of this.linksOf.get(c.key) ?? []) {
-      const off = linkWidth(this.world, l) / 2 + 1.7; let s = 0, next = 9;
+      const off = linkWidth(this.world, l) / 2 + 1.7; let s = 0, next = Math.max(9, this.roads.trim[l * 2] + 3); const end = g.linkPlen[l] - Math.max(8, this.roads.trim[l * 2 + 1] + 3);
       for (let i = d.geomOff[l] + 1; i < d.geomOff[l + 1]; i++) {
         const x0 = d.geom[i * 2 - 2], y0 = d.geom[i * 2 - 1], dx = d.geom[i * 2] - x0, dy = d.geom[i * 2 + 1] - y0, L = Math.hypot(dx, dy); if (L < 0.1) continue;
-        while (next < s + L && next < g.linkPlen[l] - 8) {
+        while (next < s + L && next < end) {
           for (const side of [-1, 1]) { const h = hash(l * 977 + Math.round(next) * 13 + side); if (h > 0.42) continue; const t = (next - s) / L, x = x0 + dx * t - (dy / L) * off * side, y = y0 + dy * t + (dx / L) * off * side; if (buildingAt(c, x, y) < 0) P.push(x, y); }
           next += 14;
         }
@@ -236,7 +237,7 @@ export class Renderer3D {
           const ex = o.x - vp.cx, ey = o.y - vp.cy; if (ex * ex + ey * ey > R2) break;
           // trafega pela direita, cada um na sua faixa
           const ln = g.eLanes[o.e], lane = bus ? ln - 1 : (id + j) % ln, two = g.linkBwd[g.eLink[o.e]] >= 0, lat = (two ? (lane + 0.5) * LANE : (lane + 0.5 - ln / 2) * LANE) + (T.vHold[id] > 0 && bus ? 2 : 0);
-          const stop = o.queued ? 9 : 0, x = o.x + o.dy * lat - o.dx * stop, y = o.y - o.dx * lat - o.dy * stop; // faixa de retenção antes do cruzamento
+          const stop = o.queued ? this.roads.stopDist(T.edgeOf(id)) + 2.4 : 0, x = o.x + o.dy * lat - o.dx * stop, y = o.y - o.dx * lat - o.dy * stop; // faixa de retenção antes do cruzamento
           if (bus) { this.put(this.buses, x, y, o.dx, o.dy, sb, 0.9, 0.12, 0.45); break; }
           // de longe todos puxam para amarelo vivo, para o fluxo saltar aos olhos; de perto, cores de carro
           const hj = hash(id * 7 + j), v = hj < 0.4 ? 0.85 : hj < 0.6 ? 0.4 : hj < 0.78 ? 0.06 : -1, c = v >= 0 ? [v, v, v] : hj < 0.9 ? [0.55, 0.03, 0.03] : [0.05, 0.16, 0.45];

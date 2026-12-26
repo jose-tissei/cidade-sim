@@ -7,7 +7,7 @@ Atribuição visível na UI: © OpenStreetMap contributors e Overture Maps (ODbL
 ```bash
 npm install
 npm run dev            # http://localhost:5173  (dados assados já em public/data)
-npm test               # 26 testes (core, prédios, cruzamentos, grafo, roteamento, tráfego, integração, persistência)
+npm test               # 30 testes (core, prédios, cruzamentos, grafo, roteamento, tráfego, integração, persistência)
 npx tsx scripts/bench.ts 24 6   # benchmark headless: 24 h simuladas, escala 6
 npx tsx scripts/diag-transito.ts 8  # onde estão as maiores filas às 8h
 npx tsx scripts/ab-demo.ts      # A/B: fechar a via mais carregada às 06:00
