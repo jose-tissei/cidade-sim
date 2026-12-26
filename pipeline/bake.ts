@@ -249,6 +249,7 @@ const meta: CityMeta = {
     { name: 'IBGE — Censo Demográfico 2022 (setores, CNEFE)', url: 'https://www.ibge.gov.br', license: 'dados abertos IBGE' },
     { name: 'Overture Maps Foundation — Buildings (OSM, Google, Microsoft)', url: 'https://overturemaps.org', license: 'ODbL' },
     { name: 'Google Open Buildings 2.5D Temporal (alturas, 2023)', url: 'https://sites.research.google/gr/open-buildings/temporal/', license: 'CC BY 4.0' },
+    { name: 'Prefeitura de Maringá — SIGMARINGÁ (polígonos de lote)', url: 'https://geoproc.maringa.pr.gov.br', license: 'não informada pelo serviço' },
   ],
 };
 const put = (n: string, o: unknown) => { const s = JSON.stringify(o); writeFileSync(`${OUT}/${n}.json`, s); console.log(`  ${n}.json ${(s.length / 1e6).toFixed(2)} MB`); };

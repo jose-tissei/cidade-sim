@@ -4,7 +4,7 @@ import type { World } from '../sim/world.ts';
 /** Peças planas ficam em y=0, sem escrever profundidade: a ordem é dada por renderOrder (evita z-fighting). */
 export const flatMat = (o: THREE.MeshLambertMaterialParameters = {}) => new THREE.MeshLambertMaterial({ depthWrite: false, ...o });
 
-export function polysGeometry(ring: number[], off: number[], ids: number[], color: (i: number) => THREE.Color): THREE.BufferGeometry {
+export function polysGeometry(ring: ArrayLike<number>, off: ArrayLike<number>, ids: number[], color: (i: number) => THREE.Color): THREE.BufferGeometry {
   const pos: number[] = [], col: number[] = [];
   for (const i of ids) {
     const pts: THREE.Vector2[] = [];

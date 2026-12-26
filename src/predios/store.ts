@@ -52,6 +52,12 @@ export function decodeCell(key: string, cell: number, buf: ArrayBuffer): Buildin
   return c;
 }
 
+export function ringArea(c: BuildingCell, b: number): number {
+  let a = 0; const R = c.ring;
+  for (let i = c.off[b], j = c.off[b + 1] - 1; i < c.off[b + 1]; j = i++) a += R[j * 2] * R[i * 2 + 1] - R[i * 2] * R[j * 2 + 1];
+  return Math.abs(a) / 2;
+}
+
 /** índice do prédio que contém (x,y) mundo com altura > z, ou -1 */
 export function buildingAt(c: BuildingCell, x: number, y: number, z = 0): number {
   const px = x - c.cx, py = y - c.cy, B = c.box, R = c.ring;
@@ -111,6 +117,18 @@ export class BuildingStore {
     if (this.cells.size <= this.maxCells) return;
     const old = [...this.cells.keys()].sort((a, b) => (this.lastUse.get(a) ?? 0) - (this.lastUse.get(b) ?? 0));
     for (const k of old.slice(0, this.cells.size - this.maxCells)) { this.cells.delete(k); this.lastUse.delete(k); }
+  }
+
+  /** polígono carregado que contém o ponto do chão, com a área em m² (usado para lotes) */
+  areaAt(x: number, y: number): number | null {
+    const s = this.index?.cell; if (!s) return null;
+    // o polígono fica na célula do seu centroide: pode ser uma vizinha
+    const i0 = Math.floor(x / s), j0 = Math.floor(y / s);
+    for (const di of [0, -1, 1]) for (const dj of [0, -1, 1]) {
+      const c = this.cells.get(`${i0 + di}_${j0 + dj}`), b = c ? buildingAt(c, x, y, -1) : -1;
+      if (c && b >= 0) return ringArea(c, b);
+    }
+    return null;
   }
 
   name(c: BuildingCell, b: number): string { return this.index?.names[c.key]?.[b] ?? ''; }

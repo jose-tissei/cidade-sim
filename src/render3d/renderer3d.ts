@@ -13,6 +13,7 @@ const LANDMARK = /Catedral Metropolitana Bas[ií]lica/i;
 const hash = (a: number) => { let h = Math.imul(a + 11, 2654435761); h ^= h >>> 15; h = Math.imul(h, 2246822519); return ((h ^ (h >>> 13)) >>> 0) / 4294967296; };
 const smooth = (a: number, b: number, x: number) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
+interface LotObj { group: THREE.Group; used: number }
 interface CellObj { mesh: THREE.Mesh; trees: THREE.InstancedMesh | null; extra: THREE.Object3D[]; used: number }
 
 /** Vista 3D (WebGL). Compartilha o Viewport do 2D (cx, cy, k = px/m no centro) + inclinação e rotação. */
@@ -27,10 +28,11 @@ export class Renderer3D {
   private cars: THREE.InstancedMesh; private buses: THREE.InstancedMesh; private people: THREE.InstancedMesh; private pins: THREE.InstancedMesh; private pinPos: number[] = [];
   private treeGeo = treeGeometry(MOBILE ? 0 : 1); private treeMat = new THREE.MeshLambertMaterial({ vertexColors: true });
   private overlay = new THREE.Group(); private overlayKey = ''; private sectors: THREE.Mesh | null = null; private sectorsKey = '';
+  private lotObjs = new Map<string, LotObj>(); private lotFill = flatMat({ color: '#9a9672' }); private lotLine = new THREE.LineBasicMaterial({ color: '#6f6955', transparent: true, opacity: 0.75, depthWrite: false });
   private shadowKey = ''; private world!: World; private ray = new THREE.Raycaster(); private queue: Uint16Array = new Uint16Array(0);
   private statics: THREE.Object3D[] = []; private selected: { cell: BuildingCell; b: number } | null = null;
 
-  constructor(readonly canvas: HTMLCanvasElement, private vp: Viewport, private store: BuildingStore) {
+  constructor(readonly canvas: HTMLCanvasElement, private vp: Viewport, private store: BuildingStore, private lots: BuildingStore) {
     this.gl = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.gl.shadowMap.enabled = !MOBILE; this.gl.shadowMap.type = THREE.PCFShadowMap; this.gl.shadowMap.autoUpdate = false;
     this.sun.castShadow = !MOBILE; this.sun.shadow.mapSize.set(2048, 2048); this.sun.shadow.bias = -0.0006; this.sun.shadow.normalBias = 0.6;
@@ -106,7 +108,7 @@ export class Renderer3D {
     const now = performance.now(), { vp, world: w } = this; this.frameNo++;
     this.updateCamera(); this.light(w.clock.hour + lead / 3600);
     if (now - this.roadsT > 350) { this.roadsT = now; this.roads.update(s.layer === 'trafego'); this.sectorLayer(s); this.drawOverlay(s); }
-    this.stream(s.showLots);
+    this.stream(s.showLots); this.streamLots(s.showLots);
     this.moving(s, lead);
     this.gl.render(this.scene, this.cam);
     void vp;
@@ -143,7 +145,30 @@ export class Renderer3D {
     }
     for (const [k, o] of this.cells) if (o.used !== this.frameNo) { o.mesh.visible = false; if (o.trees) o.trees.visible = false; for (const e of o.extra) e.visible = false; if (this.frameNo - o.used > 900) this.drop(k); }
   }
-  get loading() { return this.store.loading; }
+  get loading() { return this.store.loading + this.lots.loading; }
+
+  /** lotes da prefeitura: piso do lote (o que sobra até a via é calçada) e divisas; só de perto */
+  private streamLots(show: boolean) {
+    const { vp } = this, on = show && vp.k > 0.3; let built = 0;
+    this.lotLine.color.set('#6f6955').multiplyScalar(1 - 0.8 * this.uni.uNight.value);
+    for (const c of this.lots.request(on ? this.lots.keysNear(vp.cx, vp.cy, Math.min(1500, this.radius)) : [])) {
+      let o = this.lotObjs.get(c.key);
+      if (!o) { if (built++ > 0) continue; o = { group: this.buildLots(c), used: 0 }; this.lotObjs.set(c.key, o); }
+      o.used = this.frameNo; o.group.visible = true;
+    }
+    for (const [k, o] of this.lotObjs) if (o.used !== this.frameNo) {
+      o.group.visible = false;
+      if (this.frameNo - o.used > 900) { this.scene.remove(o.group); for (const m of o.group.children) (m as THREE.Mesh).geometry.dispose(); this.lotObjs.delete(k); }
+    }
+  }
+  private buildLots(c: BuildingCell): THREE.Group {
+    const G = new THREE.Group(), white = new THREE.Color('#fff'), seg: number[] = [], R = c.ring;
+    const fill = new THREE.Mesh(polysGeometry(R, c.off, Array.from({ length: c.n }, (_, i) => i), () => white), this.lotFill); fill.renderOrder = -85; fill.receiveShadow = true;
+    for (let b = 0; b < c.n; b++) for (let i = c.off[b], j = c.off[b + 1] - 1; i < c.off[b + 1]; j = i++) seg.push(R[j * 2], 0, -R[j * 2 + 1], R[i * 2], 0, -R[i * 2 + 1]);
+    const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(seg), 3));
+    const line = new THREE.LineSegments(lg, this.lotLine); line.renderOrder = -70;
+    G.add(fill, line); G.position.set(c.cx, 0, -c.cy); this.scene.add(G); return G;
+  }
 
   private build(c: BuildingCell): CellObj {
     const skip = new Set<number>(), extra: THREE.Object3D[] = [];

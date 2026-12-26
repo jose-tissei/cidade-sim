@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
-import { BuildingStore, buildingAt, decodeCell, type BuildingIndex } from '../src/predios/store.ts';
+import { BuildingStore, buildingAt, decodeCell, ringArea, type BuildingIndex } from '../src/predios/store.ts';
 import { buildCellGeometry } from '../src/render3d/buildings-mesh.ts';
 
 /** célula com um quadrado 10×10 m (h=6) e uma torre 20×20 m (h=30), centro da célula em (500,500) */
@@ -48,5 +48,17 @@ describe('predios', () => {
       for (const [i, nm] of Object.entries(ix.names[k] ?? {})) if (/Catedral Metropolitana/.test(nm)) cat = cell.height[+i];
     }
     expect(n).toBe(ix.total); expect(n).toBeGreaterThan(150000); expect(cat).toBe(114);
+  });
+});
+
+describe.skipIf(!existsSync('public/data/lotes/index.json'))('lotes', () => {
+  it('assados: mesmo formato, área plausível e achados por ponto', async () => {
+    const ix = JSON.parse(readFileSync('public/data/lotes/index.json', 'utf8')) as BuildingIndex;
+    const s = new BuildingStore(async () => ix, async (k) => { const u = gunzipSync(readFileSync(`public/data/lotes/${k}.bin`)); return u.buffer.slice(u.byteOffset, u.byteOffset + u.byteLength) as ArrayBuffer; });
+    await s.init(); s.request(['2_2']); await new Promise((r) => setTimeout(r, 50));
+    const c = s.cells.get('2_2')!; expect(c.n).toBe(ix.cells['2_2']);
+    const areas = Array.from({ length: c.n }, (_, b) => ringArea(c, b)).sort((a, b) => a - b);
+    expect(areas[c.n >> 1]).toBeGreaterThan(150); expect(areas[c.n >> 1]).toBeLessThan(1500);
+    expect(s.areaAt(1e7, 1e7)).toBeNull();
   });
 });

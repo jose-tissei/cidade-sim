@@ -35,7 +35,7 @@ export class Renderer {
   private roadBuckets: Int32Array[][] = [];
   private pt: [number, number] = [0, 0];
 
-  constructor(private base: HTMLCanvasElement, private dyn: HTMLCanvasElement, readonly vp: Viewport, private w: World, private store: BuildingStore | null = null) {
+  constructor(private base: HTMLCanvasElement, private dyn: HTMLCanvasElement, readonly vp: Viewport, private w: World, private store: BuildingStore | null = null, private lots: BuildingStore | null = null) {
     this.bctx = base.getContext('2d')!; this.dctx = dyn.getContext('2d')!;
     this.roadsCache = document.createElement('canvas'); this.rctx = this.roadsCache.getContext('2d')!;
   }
@@ -48,7 +48,7 @@ export class Renderer {
   }
 
   frame(s: RenderState) {
-    const key = `${this.vp.version}|${s.layer}|${s.coverageType}|${this.w.services.version}|${s.showLots}|${s.showLots && this.vp.k >= 0.3 ? this.store?.version : 0}|${Math.floor(this.w.clock.day / 5)}`;
+    const key = `${this.vp.version}|${s.layer}|${s.coverageType}|${this.w.services.version}|${s.showLots}|${s.showLots && this.vp.k >= 0.3 ? this.store?.version : 0}|${s.showLots && this.vp.k >= 0.8 ? this.lots?.version : 0}|${Math.floor(this.w.clock.day / 5)}`;
     if (key !== this.baseKey) { this.baseKey = key; this.drawBase(s); this.lastRoadsT = 0; }
     this.drawDynamic(s);
   }
@@ -145,6 +145,14 @@ export class Renderer {
       for (let i = cl.off[b]; i < cl.off[b + 1]; i++) { const X = vp.toScreenX(cl.cx + cl.ring[i * 2]), Y = vp.toScreenY(cl.cy + cl.ring[i * 2 + 1]) - up; if (i === cl.off[b]) c.moveTo(X, Y); else c.lineTo(X, Y); }
       c.closePath();
     };
+    if (this.lots && k >= 0.8) { // divisas dos lotes (prefeitura)
+      c.strokeStyle = 'rgba(150,165,190,.28)'; c.lineWidth = 1; c.beginPath();
+      for (const cl of this.lots.request(this.lots.keysNear(vp.cx, vp.cy, r))) for (let b = 0; b < cl.n; b++) {
+        if (cl.cx + cl.box[b * 4 + 2] < bx0 || cl.cx + cl.box[b * 4] > bx1 || cl.cy + cl.box[b * 4 + 3] < by0 || cl.cy + cl.box[b * 4 + 1] > by1) continue;
+        path(cl, b, 0);
+      }
+      c.stroke();
+    }
     const cells = st.request(st.keysNear(vp.cx, vp.cy, r)).sort((a, b) => b.cy - a.cy);
     for (const cl of cells) {
       const by: number[][] = BUSE.map(() => []); // por uso: um só fill para os baixos

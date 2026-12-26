@@ -9,7 +9,7 @@
     "data:osm": "tsx pipeline/fetch-osm.ts",
     "data:ibge": "tsx pipeline/fetch-ibge.ts",
     "data:bake": "tsx pipeline/bake.ts",
-    "data:predios": "python pipeline/predios/1_overture.py && python pipeline/predios/2_alturas.py && python pipeline/predios/3_assar.py",
+    "data:predios": "python pipeline/predios/1_overture.py && python pipeline/predios/2_alturas.py && python pipeline/predios/3_assar.py && python pipeline/predios/4_lotes.py",
     "data:quality": "tsx pipeline/quality.ts",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

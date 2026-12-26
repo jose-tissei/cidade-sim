@@ -5,7 +5,7 @@ import { Viewport } from './viewport.ts';
 import { SPEEDS } from '../core/clock.ts';
 import { ROAD_CLASSES } from '../geo/types.ts';
 import { SERVICE_LABEL } from '../servicos/services-system.ts';
-import { GEOM_SRC, HEIGHT_SRC, USES, type BuildingCell, type BuildingStore } from '../predios/store.ts';
+import { GEOM_SRC, HEIGHT_SRC, USES, ringArea, type BuildingCell, type BuildingStore } from '../predios/store.ts';
 import type { Renderer3D } from '../render3d/renderer3d.ts';
 import type { ColorMode } from '../render3d/buildings-mesh.ts';
 import { FISCAL } from '../economia/params.ts';
@@ -31,12 +31,12 @@ export class UI {
   r3: Renderer3D | null = null; is3d = false;
   onSave: () => void = () => {}; onLoad: (f: File) => void = () => {};
 
-  constructor(private base: HTMLCanvasElement, private dyn: HTMLCanvasElement, private glc: HTMLCanvasElement, private store: BuildingStore) {}
+  constructor(private base: HTMLCanvasElement, private dyn: HTMLCanvasElement, private glc: HTMLCanvasElement, private store: BuildingStore, private lots: BuildingStore) {}
 
   bind(sim: Simulation) {
     this.sim = sim; this.iv = new Interventions(sim.engine);
     const { world } = sim;
-    this.renderer = new Renderer(this.base, this.dyn, this.vp, world, this.store);
+    this.renderer = new Renderer(this.base, this.dyn, this.vp, world, this.store, this.lots);
     this.r3?.bind(world);
     const ext = world.city.meta.extent;
     this.resize();
@@ -140,7 +140,7 @@ export class UI {
       try {
         const { Renderer3D } = await import('../render3d/renderer3d.ts');
         if (!this.store.index) await this.store.init();
-        this.r3 = new Renderer3D(this.glc, this.vp, this.store); this.r3.bind(this.sim.world);
+        this.r3 = new Renderer3D(this.glc, this.vp, this.store, this.lots); this.r3.bind(this.sim.world);
       } catch (e) { console.error(e); this.r3 = null; $('help').textContent = 'Não foi possível abrir o 3D neste navegador (WebGL 2 indisponível ou dados de prédios ausentes).'; b.textContent = '🏙 3D'; b.disabled = false; return; }
       b.disabled = false;
     }
@@ -152,11 +152,11 @@ export class UI {
 
   private showBuilding(h: { cell: BuildingCell; b: number }) {
     const { cell: c, b } = h, box = $('road'), nm = this.store.name(c, b), e = c.heightSrc[b];
-    let area = 0; for (let i = c.off[b], j = c.off[b + 1] - 1; i < c.off[b + 1]; j = i++) area += c.ring[j * 2] * c.ring[i * 2 + 1] - c.ring[i * 2] * c.ring[j * 2 + 1];
+    const area = ringArea(c, b), lot = this.lots.areaAt(c.cx + (c.box[b * 4] + c.box[b * 4 + 2]) / 2, c.cy + (c.box[b * 4 + 1] + c.box[b * 4 + 3]) / 2);
     box.style.display = 'block'; box.innerHTML = '';
     const t = document.createElement('b'); t.textContent = nm || 'Prédio'; box.append(t); // nome vem do OSM: texto, nunca HTML
     const kv = (k: string, v: string) => { const d = document.createElement('div'); d.className = 'kv'; const a = document.createElement('span'), z = document.createElement('b'); a.textContent = k; z.textContent = v; z.style.textAlign = 'right'; d.append(a, z); box.append(d); };
-    kv('Altura', `${e === 0 ? '' : '~'}${c.height[b].toLocaleString('pt-BR')} m`); kv('Origem da altura', HEIGHT_SRC[e]); kv('Uso', USES[c.use[b]]); kv('Área do contorno', fmt(Math.abs(area) / 2) + ' m²'); kv('Contorno', GEOM_SRC[c.geomSrc[b]]);
+    kv('Altura', `${e === 0 ? '' : '~'}${c.height[b].toLocaleString('pt-BR')} m`); kv('Origem da altura', HEIGHT_SRC[e]); kv('Uso', USES[c.use[b]]); kv('Área do contorno', fmt(area) + ' m²'); if (lot) kv('Área do lote', fmt(lot) + ' m²'); kv('Contorno', GEOM_SRC[c.geomSrc[b]]);
     if (matchMedia('(max-width: 760px)').matches && !$('left').classList.contains('open')) $('pbL').click();
   }
 

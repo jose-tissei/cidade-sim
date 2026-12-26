@@ -16,10 +16,11 @@ async function boot() {
   await new Promise((r) => setTimeout(r, 30));
   let sim = createSimulation(city, { scale });
   let baseline = baselineOf(sim);
-  const store = fetchBuildings();
-  const ui = new UI($('base') as HTMLCanvasElement, $('dyn') as HTMLCanvasElement, $('gl') as HTMLCanvasElement, store);
+  const store = fetchBuildings(), lots = fetchBuildings('./data/lotes/');
+  const ui = new UI($('base') as HTMLCanvasElement, $('dyn') as HTMLCanvasElement, $('gl') as HTMLCanvasElement, store, lots);
   ui.init(); ui.bind(sim);
   store.init().catch((e) => console.warn('prédios indisponíveis', e));
+  lots.init().catch((e) => console.warn('lotes indisponíveis', e));
   ui.setSpeed(0);
   $('loading').style.display = 'none';
   if (params.has('3d')) ui.set3d(true);

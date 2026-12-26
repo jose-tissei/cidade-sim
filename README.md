@@ -7,7 +7,7 @@ Atribuição visível na UI: © OpenStreetMap contributors e Overture Maps (ODbL
 ```bash
 npm install
 npm run dev            # http://localhost:5173  (dados assados já em public/data)
-npm test               # 19 testes (core, prédios, grafo, roteamento, tráfego, integração, persistência)
+npm test               # 20 testes (core, prédios, grafo, roteamento, tráfego, integração, persistência)
 npx tsx scripts/bench.ts 24 6   # benchmark headless: 24 h simuladas, escala 6
 npx tsx scripts/ab-demo.ts      # A/B: fechar a via mais carregada às 06:00
 # Rebaixar/regerar os dados (offline, reprodutível; Overpass + FTP do IBGE):
@@ -25,6 +25,7 @@ Uso: abrir → **60×** (ou Espaço) → ver carros/ônibus/pedestres; comece à
 |---|---|---|
 | Contorno | Overture Maps 2026-12-16 (OSM + Google + Microsoft) | 229.221 prédios (o OSM sozinho tinha 8.230); 99,6% dos endereços do CNEFE têm um prédio a até 25 m |
 | Altura | Google Open Buildings 2.5D (2023) | 96% medida por satélite, 0,2% OSM, 3,8% estimada ou suposta |
+| Lotes | Prefeitura de Maringá (SIGMARINGÁ) | divisas oficiais, só o desenho; **o serviço não informa licença** |
 | Uso | OSM + CNEFE | conhecido em 34% dos prédios |
 | Telhado, cor, janelas, árvores | gerados por regra | **ilustrativos**, não são dado |
 
