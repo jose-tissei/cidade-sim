@@ -51,7 +51,8 @@ export class Tutorial {
     const build: Step[] = !call || replay ? [] : [
       { n: 3, text: () => `O bairro ${esc(callText(w, call).place)} pede saúde. Toque na etiqueta amarela.`, enter: () => u.goTo(call.x, call.y, 0.5, 45), map: true, at: pin, done: () => u.callId === call.id, help: 'A etiqueta amarela marca o pedido. Toque nela.', idle: () => u.goTo(call.x, call.y, 0.5, 45) },
       { n: 3, text: () => `${chip(COVER.far)}Laranja: longe de uma unidade de saúde. Toque no losango amarelo para construir uma ali. Custa ${money(FISCAL.facilityBuild[1])}.`, map: true, at: pin, done: () => call.status === 'resolvido', help: 'Quase! Toque no losango amarelo.', idle: () => u.goTo(call.x, call.y, u.mobile ? 0.22 : 0.42, 32) },
-      { n: 3, text: () => `${chip(COVER.near)}Ficou azul: agora ${num(call.now * 100)}% dos moradores daqui vão a pé a uma unidade de saúde. A aprovação subiu.`, html: () => `<b class="t gran">${num(this.mandate.s.approval - this.mandate.gain(call))}% → ${num(this.mandate.s.approval)}%</b>${bar()}`, ok: 'Continuar' },
+      { n: 3, map: true, text: () => `Obra pronta! Esta é a nova UBS do bairro ${esc(callText(w, call).place)}.`, ok: 'Continuar' },
+      { n: 3, enter: () => u.leave(), text: () => `${chip(COVER.near)}Ficou azul: agora ${num(call.now * 100)}% dos moradores daqui vão a pé a uma unidade de saúde. A aprovação subiu.`, html: () => `<b class="t gran">${num(this.mandate.s.approval - this.mandate.gain(call))}% → ${num(this.mandate.s.approval)}%</b>${bar()}`, ok: 'Continuar' },
     ];
     const time: Step[] = [
       { n: 4, text: () => 'O jogo está parado. Toque em 60× para o tempo andar.', enter: () => { u.setSpeed(0); u.act('camada:trafego'); u.close(); this.findStreet(); }, map: true, at: () => el('#vel [data-act="vel:60"]'), done: () => !clock.paused, help: 'Toque no 60×, aceso lá em cima.' },

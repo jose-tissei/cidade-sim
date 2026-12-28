@@ -59,14 +59,14 @@ function minRect(R: Float32Array, a: number, b: number) {
   return o;
 }
 
-/** Monta uma célula num único mesh. `skip` = prédios com modelo próprio (marcos). */
-export function buildCellGeometry(c: BuildingCell, mode: ColorMode, skip: Set<number>): THREE.BufferGeometry {
-  const B = new Buf(Math.max(600, c.n * 60)), R = c.ring;
+/** Monta uma célula num único mesh. `skip` = prédios com modelo próprio (marcos). `lite` = visto de longe: casas viram só telhado, prédios perdem os detalhes do topo e os anexos pequenos somem. */
+export function buildCellGeometry(c: BuildingCell, mode: ColorMode, skip: Set<number>, lite = false): THREE.BufferGeometry {
+  const B = new Buf(Math.max(600, c.n * (lite ? 24 : 60))), R = c.ring;
   const seedCell = (c.cx * 7 + c.cy * 13) | 0;
   for (let b = 0; b < c.n; b++) {
     if (skip.has(b)) continue;
     const a = c.off[b], e = c.off[b + 1], h = c.height[b], use = c.use[b], r1 = rnd(seedCell, b), r2 = rnd(b, seedCell);
-    let area = 0; for (let i = a, j = e - 1; i < e; j = i++) area += R[j * 2] * R[i * 2 + 1] - R[i * 2] * R[j * 2 + 1]; area = Math.abs(area) / 2;
+    let area = 0; for (let i = a, j = e - 1; i < e; j = i++) area += R[j * 2] * R[i * 2 + 1] - R[i * 2] * R[j * 2 + 1]; area = Math.abs(area) / 2; if (lite && area < 22) continue;
     const tower = h >= 12, shed = !tower && (use === 3 || area > 700), shop = !tower && !shed && use === 2;
     const facade = tower ? F.TOWER : shed ? F.SHED : shop ? F.SHOP : F.HOUSE;
     const pickc = (p: number[][], r: number) => p[Math.floor(r * p.length)];
@@ -83,7 +83,7 @@ export function buildCellGeometry(c: BuildingCell, mode: ColorMode, skip: Set<nu
     const fac = facade + r1 * 0.98, eave = pitched ? Math.max(2.4, h - Math.min(1.8, mr.hw * 0.4)) : h;
     // paredes
     let u = 0;
-    for (let i = a; i < e; i++) {
+    if (!lite || h >= 8) for (let i = a; i < e; i++) {
       const j = i + 1 === e ? a : i + 1, x0 = R[i * 2], y0 = R[i * 2 + 1], x1 = R[j * 2], y1 = R[j * 2 + 1], L = Math.hypot(x1 - x0, y1 - y0); if (L < 0.05) continue;
       const nx = (y1 - y0) / L, ny = -(x1 - x0) / L, f = L < 1.6 ? 0 : fac, u1 = u + L;
       B.v(x0, y0, 0, nx, ny, 0, wall, u, 0, f); B.v(x1, y1, 0, nx, ny, 0, wall, u1, 0, f); B.v(x1, y1, eave, nx, ny, 0, wall, u1, eave, f);
@@ -99,10 +99,12 @@ export function buildCellGeometry(c: BuildingCell, mode: ColorMode, skip: Set<nu
       T(c0, c1, r3, ev, top, -vx, -vy); T(c0, r3, r0, top, top, -vx, -vy);
       T(c2, c3, r0, ev, top, vx, vy); T(c2, r0, r3, top, top, vx, vy);
       T(c1, c2, r3, ev, top, mr.ux, mr.uy); T(c3, c0, r0, ev, top, -mr.ux, -mr.uy);
+    } else if (lite && h < 8 && area / mr.area > 0.75) { // telhado plano: um retângulo
+      const vx = -mr.uy, vy = mr.ux; for (const [l, t] of [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]]) B.v(mr.cx + mr.ux * mr.hl * l + vx * mr.hw * t, mr.cy + mr.uy * mr.hl * l + vy * mr.hw * t, h, 0, 0, 1, roof, 0, 0, 0);
     } else {
       const pts: THREE.Vector2[] = []; for (let i = a; i < e; i++) pts.push(new THREE.Vector2(R[i * 2], R[i * 2 + 1]));
       for (const t of THREE.ShapeUtils.triangulateShape(pts, [])) for (const i of t) B.v(pts[i].x, pts[i].y, h, 0, 0, 1, roof, 0, 0, 0);
-      if (tower && area > 90) { // casa de máquinas / caixa d'água
+      if (!lite && tower && area > 90) { // casa de máquinas / caixa d'água
         const l = mr.hl * 0.28, w = mr.hw * 0.4, z = h + 3.2, vx = -mr.uy, vy = mr.ux;
         const q = [[-l, -w], [l, -w], [l, w], [-l, w]].map(([s, t]) => [mr.cx + mr.ux * s + vx * t, mr.cy + mr.uy * s + vy * t]);
         for (let i = 0; i < 4; i++) { const p = q[i], o = q[(i + 1) % 4], L = Math.hypot(o[0] - p[0], o[1] - p[1]) || 1, nx = (o[1] - p[1]) / L, ny = -(o[0] - p[0]) / L;

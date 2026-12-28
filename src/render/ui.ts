@@ -2,7 +2,7 @@ import type { Simulation } from '../sim/create.ts';
 import { Interventions, type Result } from '../sim/interventions.ts';
 import { COVER, sidesOf, type LayerId, type RenderState, type Side } from './state.ts';
 import { StreetLabels } from './labels.ts';
-import { callText, figures, secs } from './call-text.ts';
+import { type CallText, callText, figures, secs } from './call-text.ts';
 import { Tutorial, tutorialSeen } from './tutorial.ts';
 import { Viewport } from './viewport.ts';
 import { SPEEDS } from '../core/clock.ts';
@@ -63,7 +63,7 @@ export class UI implements PanelView {
   bind(sim: Simulation) {
     this.sim = sim; this.iv = new Interventions(sim.engine); this.iv.blocked = sim.world.mandate.rules.blocked ?? {};
     const { world } = sim, { bus } = sim.engine;
-    this.r3?.bind(world); this.labels.bind(world); this.unfocus();
+    this.leave(true); this.r3?.bind(world); this.labels.bind(world); this.unfocus();
     const ext = world.city.meta.extent;
     this.resize(); this.vp.fit(ext.minX, ext.minY, ext.maxX, ext.maxY);
     this.log = []; this.before.clear(); this.touched.clear(); this.clearSel(); this.close(); this.notes.length = 0; this.dismiss(); this.lvl = '';
@@ -170,7 +170,7 @@ export class UI implements PanelView {
     pins.addEventListener('click', (e) => { if (performance.now() - dragged < 400) { e.stopPropagation(); e.preventDefault(); } }, true);
     let onPin = false; const both = <K extends 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel'>(k: K, f: (e: PointerEvent) => void) => { c.addEventListener(k, f); pins.addEventListener(k, f); };
     both('pointerdown', (e) => {
-      if (e.isPrimary) { pts.clear(); pinch = null; } const pin = e.currentTarget === pins; onPin = pin || (onPin && pts.size > 0); if (!pin) c.setPointerCapture(e.pointerId); pts.set(e.pointerId, rel(e)); if (pts.size > 1) grab(); rot = e.button === 2 || e.ctrlKey || e.shiftKey; this.glide = null;
+      if (e.isPrimary) { pts.clear(); pinch = null; } const pin = e.currentTarget === pins; onPin = pin || (onPin && pts.size > 0); if (!pin) c.setPointerCapture(e.pointerId); pts.set(e.pointerId, rel(e)); if (pts.size > 1) grab(); rot = e.button === 2 || e.ctrlKey || e.shiftKey; this.glide = null; if (!this.tut.on) this.leave(true);
       if (pts.size === 1) tap = { ...rel(e), moved: false }; else { tap = null; pinch = pinchState(); }
     });
     both('pointermove', (e) => {
@@ -202,7 +202,7 @@ export class UI implements PanelView {
   private worldAt(sx: number, sy: number): [number, number] { return this.r3 ? this.r3.ground(sx, sy) : [this.vp.toWorldX(sx), this.vp.toWorldY(sy)]; }
   screenAt(x: number, y: number): [number, number] | null { return this.r3 ? this.r3.screen(x, y) : [this.vp.toScreenX(x), this.vp.toScreenY(y)]; }
 
-  private glide: { x0: number; y0: number; k0: number; x1: number; y1: number; k1: number; p0: number; p1: number; t: number } | null = null;
+  private glide: { x0: number; y0: number; k0: number; x1: number; y1: number; k1: number; p0: number; p1: number; t: number; b0?: number; b1?: number; ms?: number } | null = null;
   /** centro da parte do mapa que a interface não cobre (offset*: a posição final do painel, sem a animação de entrada) */
   private clearSpot(): [number, number] {
     const el = $('painel'), B = document.body.classList, on = !!this.panel && (!B.contains('tut') || B.contains('tut-painel')), p = { top: el.offsetTop, left: el.offsetLeft }, top = $('vel').getBoundingClientRect().bottom, w = window.innerWidth;
@@ -211,15 +211,32 @@ export class UI implements PanelView {
   }
   /** leva a câmera até (x, y), deixando o lugar na parte visível do mapa */
   goTo(x: number, y: number, k = this.vp.k, pitch = this.r3?.pitch ?? 58, still = false) {
+    this.leave(true);
     const v = this.vp, r = this.r3, p0 = r?.tilt ?? pitch, a = { x: v.cx, y: v.cy, k: v.k }, [tx, ty] = still ? [v.w / 2, v.h / 2] : this.clearSpot(); v.cx = x; v.cy = y; v.k = k; if (r) r.pitch = pitch;
     const [gx, gy] = this.worldAt(tx, ty), to = { x: 2 * x - gx, y: 2 * y - gy, k: v.k };
     if (this.reduce.matches) { v.cx = to.x; v.cy = to.y; } else { this.glide = { x0: a.x, y0: a.y, k0: a.k, x1: to.x, y1: to.y, k1: to.k, p0, p1: pitch, t: performance.now() }; if (r) r.pitch = p0; v.cx = a.x; v.cy = a.y; v.k = a.k; }
     v.version++;
   }
   private stepGlide() {
-    const g = this.glide; if (!g) return; const u = Math.min(1, (performance.now() - g.t) / 420), e = 1 - (1 - u) ** 3, v = this.vp;
-    v.cx = g.x0 + (g.x1 - g.x0) * e; v.cy = g.y0 + (g.y1 - g.y0) * e; v.k = g.k0 * (g.k1 / g.k0) ** e; if (this.r3) this.r3.pitch = g.p0 + (g.p1 - g.p0) * e; v.version++; if (u === 1) this.glide = null;
+    const g = this.glide; if (!g) return; const u = Math.min(1, (performance.now() - g.t) / (g.ms ?? 420)), e = 1 - (1 - u) ** 3, v = this.vp;
+    v.cx = g.x0 + (g.x1 - g.x0) * e; v.cy = g.y0 + (g.y1 - g.y0) * e; v.k = g.k0 * (g.k1 / g.k0) ** e; if (this.r3) { this.r3.pitch = g.p0 + (g.p1 - g.p0) * e; if (g.b1 !== undefined) this.r3.bearing = (g.b0! + (((g.b1 - g.b0! + 540) % 360) - 180) * e + 360) % 360; } v.version++; if (u === 1) this.glide = null;
   }
+  /** obra recém-feita vista de perto: a câmera vai até ela e volta sozinha (no tutorial, quando o jogador continuar) */
+  private work: { spot: () => { x: number; y: number; k: number; pitch: number; bearing: number } | null; t: number; back: { x: number; y: number; k: number; pitch: number; bearing: number } | null } | null = null;
+  private visit(spot: () => { x: number; y: number; k: number; pitch: number; bearing: number } | null) { if (this.r3) this.work = { spot, t: performance.now(), back: this.work?.back ?? null }; }
+  private flyTo(to: { x: number; y: number; k: number; pitch: number; bearing: number }, aim: boolean) {
+    const v = this.vp, r = this.r3!, a = { x: v.cx, y: v.cy, k: v.k, p: r.tilt, b: r.bearing }; let { x, y } = to;
+    if (aim) { r.bearing = to.bearing; v.cx = x; v.cy = y; v.k = to.k; r.pitch = to.pitch; const [gx, gy] = this.worldAt(...this.clearSpot()); x = 2 * x - gx; y = 2 * y - gy; }
+    if (this.reduce.matches) { v.cx = x; v.cy = y; v.k = to.k; r.pitch = to.pitch; r.bearing = to.bearing; } else { v.cx = a.x; v.cy = a.y; v.k = a.k; r.pitch = a.p; r.bearing = a.b; this.glide = { x0: a.x, y0: a.y, k0: a.k, x1: x, y1: y, k1: to.k, p0: a.p, p1: to.pitch, b0: a.b, b1: to.bearing, ms: 900, t: performance.now() }; }
+    v.version++;
+  }
+  private stepVisit() {
+    const o = this.work, r = this.r3, v = this.vp; if (!o || !r) return; const t = performance.now() - o.t;
+    if (!r.plain) { const to = o.spot(); if (!to) { if (t > 5000) this.work = null; return; } const g = this.glide; o.back ??= g ? { x: g.x1, y: g.y1, k: g.k1, pitch: g.p1, bearing: r.bearing } : { x: v.cx, y: v.cy, k: v.k, pitch: r.pitch, bearing: r.bearing }; o.t = performance.now(); r.plain = true; document.body.classList.add('obra'); this.flyTo(to, true); }
+    else if (t > 4600 && !this.tut.on) this.leave();
+  }
+  /** fim da visita; `stay`: o jogador pegou o mapa, a câmera fica onde está */
+  leave(stay = false) { const o = this.work; this.work = null; if (!this.r3?.plain) return; this.r3.plain = false; document.body.classList.remove('obra'); this.vp.version++; if (!stay && o?.back) this.flyTo(o.back, false); }
   /** se a interface cobriu o lugar escolhido, desloca o mapa */
   private keepVisible(x: number, y: number) {
     const p = this.screenAt(x, y); if (!p) return; const e = $('painel'), r = { left: e.offsetLeft, right: e.offsetLeft + e.offsetWidth, top: e.offsetTop };
@@ -312,7 +329,7 @@ export class UI implements PanelView {
   }
   /** constrói e mostra o efeito no lugar pedido; depois larga a ferramenta, para o próximo toque não gastar de novo */
   private build(type: number, x: number, y: number) {
-    const c = this.call, r = this.iv.addFacility(type, x, y), n = SERVICE_LABEL[type]; this.vp.version++; if (!r.ok) return this.tell(r);
+    const c = this.call, r = this.iv.addFacility(type, x, y), n = SERVICE_LABEL[type]; this.vp.version++; if (!r.ok) return this.tell(r); const id = r.id!; this.visit(() => this.r3!.unitSpot(id, this.mobile ? 8.5 : 13));
     if (c?.status === 'resolvido') this.iv.last = null; /* já valeu pontos: não volta atrás */ else this.tell(r, `${n}: obra pronta`, `Custou ${money(r.cost)}. ${type === 0 ? 'Os alunos chegam à meia-noite.' : `Na cidade toda, ${n.toLowerCase()} a pé: ${pct(r.before!, 1)} → ${pct(r.after!, 1)}.`}${this.played && !c && this.mandate.on ? ' A aprovação só muda no balanço de domingo.' : ''}`);
     if (c && (c.status === 'resolvido' || this.mandate.acted(c))) { this.tool = 'inspect'; this.state.ghost = null; this.buildTools(); this.ribbon(); this.buildDock(); } this.panels();
   }
@@ -328,7 +345,7 @@ export class UI implements PanelView {
   readonly before = new Map<number, { wait: number; by: number[]; at: string }>(); readonly touched = new Map<number, number>();
   private signal(go: () => Result) {
     const T = this.sim.world.traffic, N = T.nodes, ns = this.state.selectedNodes, c = this.sim.engine.clock, s = N.at[ns[0]], v = { wait: T.meanWait(s >= 0 ? N.approaches[s] : N.entering(ns)), by: sidesOf(this.sim.world, ns).map((z) => T.meanWait(z.edges)), at: `${WD[c.weekday]} ${this.hm()}` };
-    const g0 = s >= 0 ? N.mainGreen(s) : 0, r = go(), s1 = N.at[ns[0]], d = r.ok && s >= 0 && s1 >= 0 ? Math.round(N.mainGreen(s1) - g0) : 0; if (r.ok) { if (!ns.some((n) => this.before.has(n))) for (const n of ns) this.before.set(n, v); this.state.selectedNodes = N.nodesAt(ns[0]); for (const n of new Set([...ns, ...this.state.selectedNodes])) this.touched.set(n, c.t); this.vp.version++; }
+    const g0 = s >= 0 ? N.mainGreen(s) : 0, r = go(), s1 = N.at[ns[0]], d = r.ok && s >= 0 && s1 >= 0 ? Math.round(N.mainGreen(s1) - g0) : 0; if (r.ok) { if (!ns.some((n) => this.before.has(n))) for (const n of ns) this.before.set(n, v); this.state.selectedNodes = N.nodesAt(ns[0]); for (const n of new Set([...ns, ...this.state.selectedNodes])) this.touched.set(n, c.t); this.vp.version++; if (s < 0 && s1 >= 0) this.visit(() => this.r3!.signalSpot(ns, this.mobile ? 19 : 26)); }
     if (d && this.mobile) { this.iv.last = null; this.panels(); } // no celular o aviso taparia o cruzamento; o botão da outra via desfaz
     else if (d) this.tell(r, d > 0 ? 'Mais tempo para A' : 'Mais tempo para B', `${d > 0 ? 'A' : 'B'} ganhou ${Math.abs(d)} s. ${d > 0 ? 'B' : 'A'} perdeu ${Math.abs(d)} s.`); else this.tell(r);
   }
@@ -447,7 +464,7 @@ export class UI implements PanelView {
 
   /** chamado a cada quadro */
   frame() {
-    this.stepGlide();
+    this.stepVisit(); this.stepGlide();
     this.advance(); this.focusSides(); const r = this.r3, v = this.vp;
     if (r) { r.frame(this.state, this.sim.engine.lead); this.labels.draw(`${v.version}|${r.tilt.toFixed(2)}|${r.bearing}`, v.k, v.cx, v.cy, r.project, () => this.covered(), this.mobile ? 16 : 40); }
     this.pins(); if (this.tut.on) this.tut.frame();
@@ -461,16 +478,19 @@ export class UI implements PanelView {
   }
   /** celular com um pedido aberto: some o que não serve ao pedido, para sobrar mapa */
   private focus() { document.body.classList.toggle('foco', this.mobile && this.callId >= 0 && (this.panel === 'cruz' || this.panel === 'pedido') && !this.tut.on); }
+  /** textos das etiquetas: montar a cada quadro pesava no celular */
+  private pinTexts = new Map<Call, { t: CallText; at: number }>();
+  private pinText(c: Call) { const now = performance.now(); let o = this.pinTexts.get(c); if (!o || now - o.at > 500) { if (this.pinTexts.size > 40) this.pinTexts.clear(); this.pinTexts.set(c, (o = { t: callText(this.sim.world, c), at: now })); } return o.t; }
   /** chamados abertos e, no lugar em foco, as placas com os nomes */
   private pins() {
     this.focus();
     const el = $('pins'), w = this.sim.world, zoom = this.sides.length > 0 || this.callId >= 0, z = this.state.zone, c = this.call, P: { x: number; y: number; h: string; stick?: boolean }[] = [];
-    if (this.played) for (const c of this.mandate.open) { const t = callText(w, c); const here = zoom && c.id === this.callId && this.tool.startsWith('service'); // no pedido aberto, tocar no losango constrói ali; os outros só marcam o lugar
+    if (this.played) for (const c of this.mandate.open) { const t = this.pinText(c); if (zoom && c.id === this.callId && c.kind === 'transito' && this.mandate.acted(c)) continue; /* obra feita: o losango taparia o semáforo */ const here = zoom && c.id === this.callId && this.tool.startsWith('service'); // no pedido aberto, tocar no losango constrói ali; os outros só marcam o lugar
       P.push({ x: c.x, y: c.y, h: zoom && !here ? '<span class="losango"><i></i></span>' : `<button class="${zoom ? 'losango' : 'peca t'}" data-act="${here ? 'aqui' : 'chamado'}:${c.id}" aria-label="${here ? 'Construir aqui' : `Chamado: ${esc(`${t.title}, ${t.place}`)}`}">${zoom ? '<i></i>' : esc(t.pin)}</button>` }); }
     this.sides.forEach((s, k) => P.push({ x: s.x, y: s.y, stick: true, h: `<span class="placa l${k}"><i>${k ? 'B' : 'A'}</i>${esc(s.name)}</span>` }));
     const l = this.tut.named >= 0 ? this.tut.named : this.sides.length ? -1 : this.state.selectedLink; // rua citada ou escolhida: o nome no mapa pode não caber no trecho, a placa sempre aparece
     if (l >= 0) { const g = w.graph, e = g.linkFwd[l], m: [number, number] = [0, 0]; g.pointAt(e, g.eLen[e] / 2, m); P.push({ x: m[0], y: m[1], stick: true, h: `<span class="placa area ${this.tut.named >= 0 ? 'alta' : 'via'}">${esc(g.name(l))}</span>` }); }
-    if (z && c) P.push({ x: z.x, y: z.y + z.r, stick: true, h: `<span class="placa area">${esc(callText(w, c).place)}</span>` });
+    if (z && c) P.push({ x: z.x, y: z.y + z.r, stick: true, h: `<span class="placa area">${esc(this.pinText(c).place)}</span>` });
     patch(el, P.map((p) => p.h).join('')); const box = this.panel ? $('painel') : null, right = box && !this.mobile ? box.offsetLeft : this.vp.w, bottom = box && this.mobile ? box.offsetTop : this.vp.h - 100, left = this.mobile ? 0 : 230;
     P.forEach((p, i) => {
       const q = this.screenAt(p.x, p.y), b = el.children[i] as HTMLElement; let off = !q || q[0] < -80 || q[1] < 0 || q[0] > this.vp.w + 80 || q[1] > this.vp.h, [x, y] = q ?? [0, 0];

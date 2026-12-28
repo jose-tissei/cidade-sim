@@ -14,6 +14,9 @@ const OCCUPANCY = 1.3;
 /** distância máxima (m) de casa para um aluno ser transferido para a escola nova */
 const TRANSFER_M = 3000;
 
+/** uma saída: quem, para onde e, depois de preparada, como */
+interface Departure { a: number; dest: number; purpose: number; stay: number; from?: number; mode?: ReturnType<typeof chooseMode>; ride?: ReturnType<World['transit']['findRide']>; path?: number[] }
+
 /**
  * Subsistema AGENTES. Cada agente representa `scale` pessoas (amostragem agregada: 1 agente ≈ 8 habitantes).
  * Atributos: casa, trabalho, escola, papel (idade), acesso a carro. Rotina diária = até 2 "tours" (ida, permanência, volta).
@@ -171,7 +174,7 @@ export class AgentSystem implements System<World> {
     this.allocate(n);
     for (const k of AgentSystem.SAVED) (this as any)[k].set(data[k]);
     this.n = n; this.recountSchools();
-    this.wheel.clear();
+    this.wheel.clear(); this.leaving.length = 0; this.batch = []; this.ready = 0;
     const t = this.w.clock.t;
     for (let a2 = 0; a2 < n; a2++) {
       if (this.at[a2] !== this.home[a2] && this.alive[a2]) { const m = Math.floor(t / 60) + 5 + this.rng.int(80); let b = this.wheel.get(m); if (!b) this.wheel.set(m, (b = [])); b.push(a2 * 8); }
@@ -204,6 +207,7 @@ export class AgentSystem implements System<World> {
     const { bus } = ctx;
     this.w = ctx.world; this.rng = ctx.rng;
     bus.on('day', ({ weekday }) => { this.transferStudents(); this.planDay(weekday); });
+    bus.on('step', () => this.leave(ctx));
     bus.on('minute', ({ minuteOfDay, day }) => this.onMinute(minuteOfDay, day, ctx));
     bus.on('vehicle:arrived', (e) => { if (e.kind === VK.CAR && e.owner >= 0) this.finishTrip(e.owner, ctx); });
     bus.on('vehicle:blocked', (e) => { if (e.kind === VK.CAR) this.reroute(e.owner, e.vehicle, ctx, false); });
@@ -276,13 +280,13 @@ export class AgentSystem implements System<World> {
   }
 
   private onMinute(m: number, day: number, ctx: SimContext<World>) {
-    // saídas programadas
+    // saídas programadas: entram na fila e partem ao longo do minuto
     const dep = this.departures[m];
     for (let k = 0; k < dep.length; k++) {
       const i = dep[k], a = i >> 1;
       if (!this.alive[a]) continue;
       if (this.state[a] !== ST.IDLE || this.at[a] !== this.home[a]) { if (m + 8 < 1440) this.departures[m + 8].push(i); continue; }
-      this.startTrip(a, this.tDest[i], this.tPurp[i], this.tStay[i], ctx);
+      this.leaving.push(i);
     }
     dep.length = 0;
     // eventos de relógio (retorno, fim de caminhada)
@@ -293,10 +297,32 @@ export class AgentSystem implements System<World> {
       for (const code of ev) {
         const a = code >> 3, kind = code & 7;
         if (!this.alive[a] && kind === 0) continue;
-        if (kind === 0) this.startTrip(a, this.home[a], P.home, 0, ctx);
+        if (kind === 0) this.leaving.push(-1 - a);
         else this.onWalkEnd(a, ctx);
       }
     }
+    if (!this.batch.length) this.nextBatch(ctx);
+  }
+  /** quem sai neste minuto: i ≥ 0 = saída programada; negativo = volta para casa */
+  private leaving: number[] = [];
+  /** as próximas a sair, no próximo passo de 10 s; as `ready` primeiras já têm modo e rota */
+  private batch: Departure[] = []; private ready = 0; private roads = -1;
+  /**
+   * Adianta modo e rota de quem sai no próximo passo, por `budgetMs`. Calcular tudo no passo travava a tela.
+   * O resultado não depende de quando isto roda entre dois passos: custos das vias e sorteio só mudam dentro deles.
+   */
+  prepare(budgetMs: number) {
+    const t0 = performance.now(), v = this.w.graph.closedVersion; if (v !== this.roads) { this.roads = v; this.ready = 0; } // via fechada ou aberta no meio: refaz as rotas
+    while (this.ready < this.batch.length) { const p = this.batch[this.ready++]; if (this.alive[p.a]) this.decide(p); if (performance.now() - t0 > budgetMs) return; }
+  }
+  /** a cada passo: partem os preparados e forma-se o grupo seguinte */
+  private leave(ctx: SimContext<World>) {
+    const go = this.batch; this.nextBatch(ctx);
+    for (const p of go) if (this.alive[p.a] && this.state[p.a] === ST.IDLE && (p.purpose === P.home || this.at[p.a] === this.home[p.a])) this.depart(p, ctx);
+  }
+  private nextBatch(ctx: SimContext<World>) {
+    const q = this.leaving, n = Math.ceil(q.length / Math.max(1, 6 - Math.floor((ctx.clock.t % 60) / 10))); this.ready = 0;
+    this.batch = q.splice(0, n).map((i) => (i < 0 ? { a: -1 - i, dest: this.home[-1 - i], purpose: P.home, stay: 0 } : { a: i >> 1, dest: this.tDest[i], purpose: this.tPurp[i], stay: this.tStay[i] }));
   }
 
   private schedule(simTime: number, a: number, kind: number, ctx: SimContext<World>) {
@@ -312,30 +338,26 @@ export class AgentSystem implements System<World> {
     return 9.5 * (1 - Math.min(0.6, d * 1.2));
   }
 
-  startTrip(a: number, destPlace: number, purpose: number, stayMin: number, ctx: SimContext<World>) {
-    const { places } = this.w.pop, { traffic, transit, graph } = this.w;
-    const from = this.at[a];
-    if (destPlace < 0 || from === destPlace) { this.at[a] = destPlace >= 0 ? destPlace : from; return; }
-    const x0 = places.x[from], y0 = places.y[from], x1 = places.x[destPlace], y1 = places.y[destPlace];
-    const d = Math.hypot(x1 - x0, y1 - y0);
-    const r = this.role[a];
-    const kid = r === ROLE.student || r === ROLE.kinder;
-    const ride = d > 600 ? transit.findRide(x0, y0, x1, y1) : null;
-    const mode = chooseMode({ distM: d, hasCar: this.carAccess[a] === 1, busMinutes: ride ? ride.minutes : null, carSpeed: this.carSpeedEstimate(), maxWalkM: kid ? 1600 : 1500 }, this.rng);
-    this.dest[a] = destPlace; this.purpose[a] = purpose; this.tripStart[a] = ctx.clock.t; this.tripDist[a] = d;
-    if (purpose !== P.home && stayMin > 0) this.stayOf.set(a, stayMin);
+  /** escolhe o modo e, de carro, a rota */
+  private decide(p: Departure) {
+    const { places } = this.w.pop, { traffic, transit } = this.w, { a, dest } = p, from = this.at[a]; p.from = from; p.path = undefined; p.ride = null;
+    if (dest < 0 || from === dest) return;
+    const x0 = places.x[from], y0 = places.y[from], x1 = places.x[dest], y1 = places.y[dest], d = Math.hypot(x1 - x0, y1 - y0), r = this.role[a], kid = r === ROLE.student || r === ROLE.kinder;
+    p.ride = d > 600 ? transit.findRide(x0, y0, x1, y1) : null;
+    p.mode = chooseMode({ distM: d, hasCar: this.carAccess[a] === 1, busMinutes: p.ride ? p.ride.minutes : null, carSpeed: this.carSpeedEstimate(), maxWalkM: kid ? 1600 : 1500 }, this.rng);
+    if (p.mode === 'car') { const path: number[] = []; if (traffic.router.route(places.node[from], places.node[dest], path, this.rng.int(1 << 30), 0.25) >= 0 && path.length) p.path = path; }
+  }
+  private depart(p: Departure, ctx: SimContext<World>) {
+    const { places } = this.w.pop, { traffic, transit } = this.w, { a, dest, purpose, ride } = p, from = this.at[a];
+    if (dest < 0 || from === dest) { this.at[a] = dest >= 0 ? dest : from; return; }
+    if (p.from !== from || !p.mode) this.decide(p); const mode = p.mode!;
+    const x0 = places.x[from], y0 = places.y[from], x1 = places.x[dest], y1 = places.y[dest], d = Math.hypot(x1 - x0, y1 - y0);
+    this.dest[a] = dest; this.purpose[a] = purpose; this.tripStart[a] = ctx.clock.t; this.tripDist[a] = d;
+    if (purpose !== P.home && p.stay > 0) this.stayOf.set(a, p.stay);
     this.stats.tripsStarted++;
     ctx.bus.emit('trip:start', { agent: a, mode, purpose: PURPOSES[purpose], distM: d });
-    if (mode === 'car') {
-      const path: number[] = [];
-      const t = traffic.router.route(places.node[from], places.node[destPlace], path, this.rng.int(1 << 30), 0.25);
-      if (t >= 0 && path.length) {
-        this.mode[a] = 0; this.state[a] = ST.CAR;
-        this.veh[a] = traffic.addVehicle(a, VK.CAR, this.scale / OCCUPANCY, path);
-        return;
-      }
-    }
-    if (mode === 'bus' && ride) {
+    if (mode === 'car' && p.path) { this.mode[a] = 0; this.state[a] = ST.CAR; this.veh[a] = traffic.addVehicle(a, VK.CAR, this.scale / OCCUPANCY, p.path); return; }
+    if (mode === 'bus' && ride && transit.lines[ride.line]) {
       this.mode[a] = 1;
       this.rideLine[a] = ride.line; this.rideBoard[a] = ride.board; this.rideAlight[a] = ride.alight;
       const L = transit.lines[ride.line];
@@ -344,7 +366,6 @@ export class AgentSystem implements System<World> {
     }
     this.mode[a] = 2;
     this.walkSeg(a, x0, y0, x1, y1, ST.WALK, ctx);
-    void graph;
   }
 
   private walkSeg(a: number, x0: number, y0: number, x1: number, y1: number, state: number, ctx: SimContext<World>) {
@@ -401,13 +422,13 @@ export class AgentSystem implements System<World> {
 
   // ---------------- consultas p/ render e métricas ----------------
   /** itera agentes em movimento visível (carro / a pé) */
-  forEachMoving(fn: (x: number, y: number, mode: number, a: number) => void, lead?: number) {
+  forEachMoving(fn: (x: number, y: number, mode: number, a: number) => void, lead?: number, cars = true) {
     const p: [number, number] = [0, 0], t = this.w.clock.t + (lead ?? 0);
     const { traffic } = this.w;
     for (let a = 0; a < this.n; a++) {
       const s = this.state[a];
       if (s === ST.IDLE || s === ST.BUS || !this.alive[a]) continue;
-      if (s === ST.CAR) { const v = this.veh[a]; if (v < 0) continue; traffic.position(v, p, lead); fn(p[0], p[1], 0, a); }
+      if (s === ST.CAR) { if (!cars) continue; const v = this.veh[a]; if (v < 0) continue; traffic.position(v, p, lead); fn(p[0], p[1], 0, a); }
       else {
         const f = Math.min(1, (t - this.wst[a]) / this.wdur[a]);
         fn(this.wsx[a] + (this.wex[a] - this.wsx[a]) * f, this.wsy[a] + (this.wey[a] - this.wsy[a]) * f, s === ST.WAIT ? 3 : 2, a);

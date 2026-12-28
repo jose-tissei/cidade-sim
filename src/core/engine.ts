@@ -14,6 +14,8 @@ export interface System<W = unknown> {
   readonly name: string;
   /** chamado uma vez, após todos registrados (ordem de registro). Assine eventos aqui. */
   init?(ctx: SimContext<W>): void;
+  /** adianta, por até `budgetMs`, trabalho do próximo passo que não depende de quando é feito; todo passo começa terminando o que falta */
+  prepare?(budgetMs: number): void;
   /** passo fixo de simulação (dt em segundos simulados) */
   update?(dt: number, ctx: SimContext<W>): void;
 }
@@ -61,6 +63,7 @@ export class Engine<W> {
       n++;
       if (performance.now() - t0 > budgetMs) { this.acc = Math.min(this.acc, STEP_S * 4); break; } // descarta atraso: sim "desacelera" em vez de travar a UI
     }
+    if (!n) for (const s of this.systems) s.prepare?.(2);
     return n;
   }
 
@@ -72,6 +75,7 @@ export class Engine<W> {
 
   step(dt: number) {
     const { clock, bus } = this;
+    for (const s of this.systems) s.prepare?.(Infinity);
     for (const s of this.systems) {
       if (!s.update) continue;
       const t = performance.now();

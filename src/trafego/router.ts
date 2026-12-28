@@ -47,15 +47,15 @@ export class Router {
     if (src === dst) return 0;
     const G = this.graph, cost = this.cost, g = this.g, came = this.came, stamp = this.stamp, heap = this.heap;
     const cur = ++this.cur;
-    const dx = G.nodeX[dst], dy = G.nodeY[dst];
-    const invV = 1 / G.maxVf;
+    const X = G.nodeX, Y = G.nodeY, eTo = G.eTo, closed = this.closedStamp, dx = X[dst], dy = Y[dst];
+    const invV = 1 / G.maxVf; // raiz direta: Math.hypot é várias vezes mais lento, e este laço é o mais quente da simulação
     g[src] = 0; stamp[src] = cur; came[src] = -1;
-    heap.clear(); heap.push(Math.hypot(G.nodeX[src] - dx, G.nodeY[src] - dy) * invV, src);
+    heap.clear(); heap.push(Math.sqrt((X[src] - dx) ** 2 + (Y[src] - dy) ** 2) * invV, src);
     let expanded = 0;
     while (heap.n) {
       const u = heap.pop();
-      if (this.closedStamp[u] === cur) continue;
-      this.closedStamp[u] = cur;
+      if (closed[u] === cur) continue;
+      closed[u] = cur;
       expanded++;
       if (u === dst) {
         for (let n = dst; came[n] >= 0; n = G.eFrom[came[n]]) out.push(came[n]);
@@ -67,11 +67,11 @@ export class Router {
       for (let k = G.outStart[u], end = G.outStart[u + 1]; k < end; k++) {
         const e = G.outEdges[k];
         if (G.closed[e]) continue;
-        const v = G.eTo[e];
+        const v = eTo[e]; if (closed[v] === cur) continue; // já fechado: o caminho até ele é o melhor
         const ng = gu + (noise ? cost[e] * (1 + noise * (Math.imul(e ^ seed, 0x9e3779b1) >>> 8) / 16777216) : cost[e]);
         if (stamp[v] !== cur || ng < g[v]) {
           stamp[v] = cur; g[v] = ng; came[v] = e;
-          heap.push(ng + Math.hypot(G.nodeX[v] - dx, G.nodeY[v] - dy) * invV, v);
+          const hx = X[v] - dx, hy = Y[v] - dy; heap.push(ng + Math.sqrt(hx * hx + hy * hy) * invV, v);
         }
       }
     }

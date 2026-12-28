@@ -11,6 +11,8 @@ import { RoadLevels } from './road-levels.ts';
  * laje, pilares e mureta.
  */
 const CHUNK = 2000, CURB = 0.45, MAX_TRIM = 24, SLAB = 1.1, RAIL = 0.85;
+/** abaixo deste zoom (px/m), as ruas são as fitas simples de far-roads */
+export const ROADS_K = 0.36;
 export const JAM = ['#5b5d61', '#8fbf4f', '#f2d544', '#f28a2e', '#e63946', '#8b0a1a', '#ff2d55'].map((h) => new THREE.Color(h));
 const FLAG = { two: 1, mark: 2, sigA: 4, sigB: 8, stopA: 16, stopB: 32 };
 
@@ -22,6 +24,10 @@ interface Chunk { col: THREE.BufferAttribute; road: THREE.BufferAttribute; b: Bu
 
 export class RoadMesh {
   readonly group = new THREE.Group();
+  /** meio-fio: menos de um pixel de longe */
+  private curbs: THREE.Mesh[] = [];
+  /** de longe some o meio-fio; mais longe ainda, a malha inteira (as FarRoads assumem) */
+  detail(k: number) { this.group.visible = k >= ROADS_K; for (const m of this.curbs) m.visible = k > 0.7; }
   /** distância (m) do nó até onde o trecho sai do cruzamento, por ponta: [link*2 + ponta] */
   readonly trim: Float32Array;
   readonly levels: RoadLevels;
@@ -61,9 +67,9 @@ export class RoadMesh {
       const G = new THREE.BufferGeometry(), n = b.t.length, nor = new Float32Array(n * 3); for (let i = 0; i < n; i++) nor[i * 3 + 1] = 1;
       G.setAttribute('position', new THREE.BufferAttribute(new Float32Array(b.pos), 3)); G.setAttribute('normal', new THREE.BufferAttribute(nor, 3)); return G;
     };
-    const add = (G: THREE.BufferGeometry, m: THREE.Material, order: number, cast = false) => { const o = new THREE.Mesh(G, m); o.renderOrder = order; o.receiveShadow = true; o.castShadow = cast; this.group.add(o); };
+    const add = (G: THREE.BufferGeometry, m: THREE.Material, order: number, cast = false) => { const o = new THREE.Mesh(G, m); o.renderOrder = order; o.receiveShadow = true; o.castShadow = cast; o.matrixAutoUpdate = false; this.group.add(o); return o; };
     const cm = flatMat({ color: '#a39d90' }), am = asphaltMaterial(), au = asphaltMaterial(true), of = new Map<Buf, Chunk>();
-    for (const b of curb.values()) add(base(b), cm, -62);
+    for (const b of curb.values()) this.curbs.push(add(base(b), cm, -62));
     // elevados: muros e guia gravam profundidade; o asfalto só testa contra ela, na mesma ordem de pintura do chão
     const cu = new THREE.MeshLambertMaterial({ color: '#a39d90' }), wm = new THREE.MeshLambertMaterial({ color: '#e6dfd0', side: THREE.DoubleSide, shadowSide: THREE.DoubleSide });
     for (const b of curbUp.values()) if (b.t.length) add(base(b), cu, -58, true);

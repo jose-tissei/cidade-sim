@@ -88,7 +88,7 @@ export class RoadGraph {
     let target = (d / total) * this.linkPlen[l];
     for (let i = 1; i < n; i++) {
       const x0 = g[(s + i - 1) * 2], y0 = g[(s + i - 1) * 2 + 1], x1 = g[(s + i) * 2], y1 = g[(s + i) * 2 + 1];
-      const sl = Math.hypot(x1 - x0, y1 - y0);
+      const sl = Math.sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
       if (target <= sl || i === n - 1) { const f = sl ? Math.min(1, target / sl) : 0; out[0] = x0 + (x1 - x0) * f; out[1] = y0 + (y1 - y0) * f; return; }
       target -= sl;
     }
@@ -119,7 +119,10 @@ export class RoadGraph {
   /** faixas abertas aos carros */
   carLanes(e: number) { return this.busLane[e] ? Math.max(1, this.eLanes[e] - 1) : this.eLanes[e]; }
 
+  /** muda a cada via fechada ou aberta */
+  closedVersion = 0;
   setLinkClosed(link: number, closed: boolean) {
+    this.closedVersion++;
     for (const e of [this.linkFwd[link], this.linkBwd[link]]) if (e >= 0) this.closed[e] = closed ? 1 : 0;
   }
   setLinkSpeedKmh(link: number, kmh: number) {
