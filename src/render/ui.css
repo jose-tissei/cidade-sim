@@ -387,6 +387,7 @@ button.lin:hover{background:#e8dff0}
 #pins .placa i{font:800 15px/24px Atkinson;width:24px;text-align:center;background:#c98bff;color:var(--tinta)}
 #pins .placa.l1{border-color:#4cd3f5}#pins .placa.l1 i{background:#4cd3f5}
 #pins .placa.area{border-color:var(--ipe);padding:0 12px}
+#pins .placa em{font-style:normal;font-weight:800;color:var(--ipe)}
 #pins .placa.via{margin-top:-60px}#pins .placa.alta{margin-top:-94px}
 #pins .losango{width:44px;height:44px;padding:0;margin:-22px 0 0 -22px;display:grid;place-items:center}
 #pins .losango::before,#pins .losango::after{content:none}
@@ -444,14 +445,12 @@ body.tut:not(.tut-painel) #painel{visibility:hidden}
 #tut .balao>.bt{margin-top:12px;width:100%}
 #tut .mao{position:absolute;left:50%;top:42%;width:46px;height:46px;margin:-23px;border-radius:50%;background:rgba(255,199,44,.85);box-shadow:0 0 0 4px var(--noite);animation:mao 1.8s ease-in-out infinite}
 @keyframes mao{0%,10%{transform:translateX(80px)}80%,100%{transform:translateX(-80px)}}
-#tut .treino{width:min(460px,calc(100vw - 16px))}#tut .treino>.t{font-size:26px}#tut .treino canvas{position:static;display:block;width:100%;height:auto;margin:8px 0}#tut .treino .larga{width:100%;margin-top:12px}
 @media (min-width:1241px){body.painel #aviso{left:270px;margin:0;width:min(488px,calc(100% - 730px))}}
 @media (max-width:900px){
   #passando{left:12px;right:12px;top:calc(56px + env(safe-area-inset-top));height:46px}#passando>span{flex:1;min-width:0}
   body.painel #aviso{padding:8px 46px 9px 20px}body.painel #aviso .t{font-size:18px;margin-bottom:2px}body.painel #aviso p{font-size:13px}body.painel #aviso .bt{min-height:40px}
   #pe{padding:8px 16px 10px}#tut p{font-size:16px}#tut .gran{font-size:32px}
 }
-@media (max-width:900px) and (max-height:500px){#tut .treino{width:min(620px,calc(100vw - 16px))}#tut .treino canvas{height:96px;object-fit:cover}#tut .balao{padding:2px 14px 10px}}
 @media (prefers-reduced-motion:reduce){#tut .aro.chama,#tut .mao{animation:none}}
 body.tut #attr{z-index:16}
 
@@ -494,3 +493,22 @@ body.tut #attr{z-index:16}
 /* visita a uma obra: só ela na tela */
 body.obra #pins{opacity:0;pointer-events:none}body.obra #pins *{pointer-events:none!important}
 body.obra #nomes{opacity:0}
+
+/* ---------- terrenos à venda e nome da rua no cursor ---------- */
+#pins .preco{padding:0 14px 0 6px;display:flex;align-items:center;gap:8px;translate:-50% 0;margin-left:0}
+#pins .preco::after{left:50%;margin-left:-8px}
+#pins .preco i{font:800 14px/22px Atkinson;width:22px;text-align:center;background:var(--noite);color:#fff}
+#pins .preco.on{z-index:1}#pins .preco.on::before{background:#fff}
+.lote{display:grid;grid-template-columns:26px minmax(0,1fr) auto;gap:2px 8px;align-items:center;width:100%;text-align:left;padding:10px 12px;margin-bottom:6px;color:var(--tinta);line-height:1.25}
+.lote::before{background:#fff;transform:none;box-shadow:inset 5px 0 0 var(--ipe)}
+.lote:hover::before{background:var(--lilas)}
+.lote[aria-pressed=true]::before{background:#fff4d2;box-shadow:inset 0 0 0 3px var(--ipe)}
+.lote i{font:800 14px/22px Atkinson;width:22px;text-align:center;background:var(--noite);color:#fff}
+.lote .t{font-size:18px;font-stretch:84%;font-weight:800}
+.lote b{font-size:16px;white-space:nowrap}
+.lote small{grid-column:1/-1;font-size:14px;color:var(--tinta2)}
+.lote em{font-style:normal;font-weight:700;color:var(--terra)}
+#dica{position:absolute;left:0;top:0;z-index:3;pointer-events:none;padding:6px 14px;font-size:14px;line-height:1.25;white-space:nowrap}
+#dica b{display:block;color:var(--ipe)}
+body.obra #dica{display:none!important}
+@media (max-width:900px){.lote{padding:8px 10px;margin-bottom:5px}.lote .t{font-size:16px}.lote small{font-size:13px}#pins .preco{padding:0 10px 0 5px;gap:6px;font-size:14px}}

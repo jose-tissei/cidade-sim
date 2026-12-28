@@ -16,7 +16,7 @@ export const JAM_M = 7.5;
  *  Sem isto, filas que se esperam em círculo travam para sempre (na rua, a roda gira porque todos avançam juntos). */
 const FORCE_S = 90, FORCE_EVERY_S = 20;
 /** fluxo de saturação (veículos/s por faixa) com caminho livre: 1800/h em via estruturante, 1500/h em via local */
-const satOf = (cls: number) => (cls <= 4 ? 0.5 : 0.42);
+export const satOf = (cls: number) => (cls <= 4 ? 0.5 : 0.42);
 
 /**
  * Subsistema de TRÁFEGO — mesoscópico, com filas que ocupam espaço (modelo de fila espacial).

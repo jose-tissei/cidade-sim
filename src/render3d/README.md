@@ -6,7 +6,9 @@
 - `far-roads.ts`: vias principais com largura mínima em pixels, para o trânsito aparecer na vista da cidade toda.
 - `road-levels.ts`: altura das vias. Onde o OSM diz que uma via passa por cima de outra (`bridge`/`layer`), ela sobe a 6,2 m e desce em rampa pela rede; ruas ligadas à rampa sobem junto. Ponte vira laje com pilares, rampa vira aterro com muro.
 - `models.ts`: modelos próprios. Semáforo com as medidas do Manual de Sinalização Urbana da CET-SP, vol. 6 (coluna, braço de 4 ou 6 m, foco a 5,2 m do chão, anteparo preto com orla e tarja brancas). UBS inspirada na perspectiva do Manual de uso do projeto de referência Novo PAC Saúde (platibanda, cobogó, letreiro). Escola e base de segurança são desenhos genéricos.
-- `sites.ts`: escolhe, perto do ponto da obra, um terreno de frente para a rua; os prédios desse terreno somem do desenho. A simulação continua usando o ponto escolhido.
+- `sites.ts`: `SiteSearch` procura terrenos à venda nos lotes reais, um pedaço por quadro, e devolve até três opções; os prédios do terreno comprado somem do desenho.
+- `street-models.ts`: ônibus, pessoas, abrigos e placas das unidades que já existem.
+- `drawHeat`: calor da prévia do cruzamento; a cor é a parcela do tempo com carro parado em cada 8 m de pista.
 - `car-path.ts`: trajetória desenhada dos veículos: para na retenção, faz a curva no cruzamento e acompanha a rampa.
 
 **Desempenho (o que muda com o zoom, em pixels por metro):**

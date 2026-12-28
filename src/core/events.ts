@@ -18,6 +18,8 @@ export interface SimEvents {
   /** semáforo instalado, removido ou com tempo alterado nestes nós */
   'signals:changed': { nodes: number[] };
   'facility:added': { id: number; type: number; x: number; y: number };
+  /** obra terminada: a unidade `id` abriu */
+  'facility:ready': { id: number; type: number };
   'busline:added': { line: number };
   'population:changed': { sector: number; delta: number };
   'budget:day': { revenue: number; expense: number; balance: number };

@@ -163,3 +163,14 @@ export function fetchBuildings(base = './data/predios/'): BuildingStore {
     },
   );
 }
+
+/** teste repetido de “há prédio aqui?” na mesma célula: só confere os prédios da quadrinha de 40 m */
+export function roofs(c: BuildingCell): (x: number, y: number) => boolean {
+  const G = new Map<number, number[]>(), B = c.box, R = c.ring, q = (v: number) => Math.floor(v / 40) + 500;
+  for (let b = 0; b < c.n; b++) for (let i = q(B[b * 4]); i <= q(B[b * 4 + 2]); i++) for (let j = q(B[b * 4 + 1]); j <= q(B[b * 4 + 3]); j++) { const k = i * 1000 + j, a = G.get(k); if (a) a.push(b); else G.set(k, [b]); }
+  return (x, y) => {
+    const px = x - c.cx, py = y - c.cy;
+    for (const b of G.get(q(px) * 1000 + q(py)) ?? []) { let inside = false; for (let i = c.off[b], j = c.off[b + 1] - 1; i < c.off[b + 1]; j = i++) { const yi = R[i * 2 + 1], yj = R[j * 2 + 1]; if ((yi > py) !== (yj > py) && px < ((R[j * 2] - R[i * 2]) * (py - yi)) / (yj - yi) + R[i * 2]) inside = !inside; } if (inside) return true; }
+    return false;
+  };
+}

@@ -59,8 +59,8 @@ function minRect(R: Float32Array, a: number, b: number) {
   return o;
 }
 
-/** Monta uma célula num único mesh. `skip` = prédios com modelo próprio (marcos). `lite` = visto de longe: casas viram só telhado, prédios perdem os detalhes do topo e os anexos pequenos somem. */
-export function buildCellGeometry(c: BuildingCell, mode: ColorMode, skip: Set<number>, lite = false): THREE.BufferGeometry {
+/** Monta uma célula num único mesh. `skip` = prédios com modelo próprio (marcos). `paint` = cor da parede de escolas, postos e afins. `lite` = visto de longe: casas viram só telhado, prédios perdem os detalhes do topo e os anexos pequenos somem. */
+export function buildCellGeometry(c: BuildingCell, mode: ColorMode, skip: Set<number>, lite = false, paint?: Map<number, number[]>): THREE.BufferGeometry {
   const B = new Buf(Math.max(600, c.n * (lite ? 24 : 60))), R = c.ring;
   const seedCell = (c.cx * 7 + c.cy * 13) | 0;
   for (let b = 0; b < c.n; b++) {
@@ -80,6 +80,7 @@ export function buildCellGeometry(c: BuildingCell, mode: ColorMode, skip: Set<nu
       const col = k ?? [0.03 + 0.95 * t, 0.12 + 0.55 * Math.sin(Math.PI * Math.min(1, t * 1.15)), 0.35 * (1 - t) + 0.05];
       wall = col; roof = col.map((v) => Math.min(1, v * 1.15));
     }
+    if (mode === 'realista') wall = paint?.get(b) ?? wall;
     const fac = facade + r1 * 0.98, eave = pitched ? Math.max(2.4, h - Math.min(1.8, mr.hw * 0.4)) : h;
     // paredes
     let u = 0;

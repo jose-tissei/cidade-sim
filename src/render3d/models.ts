@@ -132,9 +132,23 @@ function signMat(text: string, color: string): [THREE.MeshBasicMaterial, number]
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
   const r: [THREE.MeshBasicMaterial, number] = [new THREE.MeshBasicMaterial({ map: tex, transparent: true, polygonOffset: true, polygonOffsetFactor: -2 }), c.width / c.height]; signMats.set(k, r); return r;
 }
+/** canteiro de obras: terra, tapume, grua e o prédio subindo; `at(p)` mostra o avanço (0 a 1) */
+export function workModel(type: number): { model: THREE.Group; at: (p: number) => void } {
+  const U = UNITS[type], G = new THREE.Group(), g = geoOf(type), { w, d } = U, zinc = '#dfe3e6', band = '#f0a01e', y = '#f2b21b', cx = -w / 2 + 3.5, cz = -d + 4;
+  const wall = (l: number, x: number, z: number, side = false): Box[] => [[side ? 0.12 : l, 2, side ? l : 0.12, x, 1, z, zinc], [side ? 0.16 : l, 0.3, side ? l : 0.16, x, 1.75, z, band]];
+  const site = new THREE.Mesh(boxes([[w, 0.12, d, 0, 0.06, -d / 2, '#93492d'], ...wall(w, 0, -d + 0.1), ...wall(d, -w / 2 + 0.1, -d / 2, true), ...wall(d, w / 2 - 0.1, -d / 2, true), ...wall(w * 0.62, -w * 0.19, -0.1), ...wall(w * 0.12, w * 0.44, -0.1),
+    [0.9, 17, 0.9, cx, 8.5, cz, y], [2, 0.5, 2, cx, 0.3, cz, '#8b8a85'], [19, 0.7, 0.7, cx + 6.5, 16.6, cz, y], [1.6, 1.3, 1.2, cx - 2.6, 16.2, cz, '#6d7376'], [1.1, 1.3, 1.1, cx + 0.9, 15.4, cz, '#3a4954'], [0.08, 7, 0.08, cx + 12, 12.8, cz, '#26303a'], [1.6, 0.5, 1.6, cx + 12, 9.3, cz, '#b9b4a8'],
+    [2.3, 1.5, 4.2, w * 0.27, 1.5, -5, '#c4622d'], [2.2, 1.7, 1.7, w * 0.27, 1.3, -1.9, '#e9e9e5'], [2.4, 0.7, 5.6, w * 0.27, 0.45, -4, '#17181a'], [3, 1, 2.4, -w * 0.3, 0.6, -3, '#c9b48a'], [2.6, 0.8, 1.4, -w * 0.08, 0.5, -2.6, '#a9573a']]), unitMat); site.castShadow = site.receiveShadow = true;
+  // na fase de concreto, sem jardim nem carros: só o que está recuado das bordas do lote
+  const yard = [new THREE.Plane(new THREE.Vector3(0, 0, -1), -5.4), new THREE.Plane(new THREE.Vector3(1, 0, 0), w / 2 - 2.9), new THREE.Plane(new THREE.Vector3(-1, 0, 0), w / 2 - 2.9)]; let set = false;
+  const cut = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0), raw = new THREE.MeshLambertMaterial({ color: '#b5aea2', clippingPlanes: [cut, ...yard], side: THREE.DoubleSide }), done = new THREE.MeshLambertMaterial({ vertexColors: true, clippingPlanes: [cut] }), a = new THREE.Mesh(g[0], raw), b = new THREE.Mesh(g[0], done); g[0].computeBoundingBox(); const top = g[0].boundingBox!.max.y;
+  const [m, ratio] = signMat('OBRA DA PREFEITURA', '#1d0a30'), s = new THREE.Mesh(new THREE.PlaneGeometry(1.05 * ratio, 1.05), m); s.position.set(-w * 0.19, 0.9, 0.02); G.add(site, a, b, s);
+  return { model: G, at: (p) => { if (!set) { set = true; G.updateMatrixWorld(); for (const k of yard) k.applyMatrix4(G.matrixWorld); } cut.constant = 0.25 + Math.min(1, p * 1.25) * top; a.visible = p < 0.8; b.visible = !a.visible; } };
+}
+const geoOf = (type: number) => (geos[type] ??= [UNITS[type].geometry(), boxes(UNITS[type].glass.map((b) => [...b.slice(0, 6), '#ffffff'] as Box))]);
 /** monta uma unidade; geometrias e materiais são compartilhados entre as cópias */
 export function unitModel(type: number): THREE.Group {
-  const U = UNITS[type], G = new THREE.Group(), g = (geos[type] ??= [U.geometry(), boxes(U.glass.map((b) => [...b.slice(0, 6), '#ffffff'] as Box))]);
+  const U = UNITS[type], G = new THREE.Group(), g = geoOf(type);
   const body = new THREE.Mesh(g[0], unitMat); body.castShadow = body.receiveShadow = true; G.add(body, new THREE.Mesh(g[1], unitGlass));
   for (const [t, c, x, y, z, h, side] of U.signs) { const [m, ratio] = signMat(t, c), s = new THREE.Mesh(new THREE.PlaneGeometry(h * ratio, h), m); s.position.set(x, y, z); if (side) s.rotation.y = Math.PI / 2; G.add(s); }
   return G;

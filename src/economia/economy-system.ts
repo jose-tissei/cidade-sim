@@ -5,6 +5,8 @@ import { isRes, PK } from '../populacao/places.ts';
 import { ROLE } from '../populacao/demografia.ts';
 import { pointInPolygon } from '../geo/geom.ts';
 
+/** Catedral, no centro da cidade (m) */
+const CENTER = [2730, 1530];
 const clamp = (v: number, a = -1, b = 1) => Math.max(a, Math.min(b, v));
 
 /**
@@ -157,5 +159,9 @@ export class EconomySystem implements System<World> {
   }
 
   /** gasto pontual (obras) */
+  /** preço do terreno (R$/m²): cai com a distância do centro */
+  landPrice(x: number, y: number) { return FISCAL.landMin + FISCAL.landTop * Math.exp(-Math.hypot(x - CENTER[0], y - CENTER[1]) / FISCAL.landFallM); }
+  /** terreno de tamanho padrão, sem nada em cima */
+  lotCost(type: number, x: number, y: number) { const [w, d] = FISCAL.facilityLot[type]; return Math.round((w * d * this.landPrice(x, y)) / 1000) * 1000; }
   spend(amount: number) { this.budget.balance -= amount; this.budget.oneOff += amount; }
 }

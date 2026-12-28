@@ -20,6 +20,14 @@ describe.skipIf(!has)('regras honestas', { timeout: 60_000 }, async () => {
   it('a cidade carregada não é alterada pela partida (não duplica unidades)', () => {
     const n = city.facilities.x.length, a = mk(); a.iv.addFacility(0, 0, 0); expect(a.w.city.facilities.x.length).toBe(n + 1); expect(city.facilities.x.length).toBe(n);
   });
+  it('construir compra o terreno, leva dias de obra, sobrevive ao salvar e devolve tudo ao desfazer', () => {
+    const s = mk(), F = s.w.city.facilities, n = F.x.length, b = s.w.econ.budget.balance, cost = FISCAL.facilityBuild[1] + 700_000, plot = { land: 700_000, site: { x: 0, y: 0, nx: 0, ny: 1, w: 32, d: 27 } };
+    const r = s.iv.build(1, 0, 0, plot as any); expect(r.ok).toBe(true); expect(b - s.w.econ.budget.balance).toBe(cost); expect(F.x.length).toBe(n); expect(s.w.services.projects.length).toBe(1);
+    s.iv.undo(); expect(s.w.econ.budget.balance).toBe(b); expect(s.w.services.projects.length).toBe(0);
+    s.iv.build(1, 0, 0, plot as any); const t = mk(), base = baselineOf(t); restore(t, JSON.parse(JSON.stringify(serialize(s, base, base.facilities, base.lines)))); expect(t.w.services.projects.length).toBe(1); expect(t.w.services.projects[0].site).toMatchObject({ w: 32, d: 27 });
+    const ready = t.w.services.projects[0].ready; expect(ready - s.engine.clock.t).toBe(FISCAL.facilityDays[1] * 86400); t.engine.clock.t = ready - 20; for (let i = 0; i < 12; i++) t.engine.step(10); expect(t.w.services.projects.length).toBe(0); expect(t.w.city.facilities.x.length).toBe(n + 1);
+  });
+  it('resolver um pedido não põe dinheiro no caixa', () => { const s = mk('completo'), M = s.w.mandate, c = M.open.find((c) => c.kind === 'cobertura')!, b = s.w.econ.budget.balance; if (!c) return; s.iv.addFacility(c.service, c.x, c.y); expect(c.status).toBe('resolvido'); expect(s.w.econ.budget.balance).toBe(b - FISCAL.facilityBuild[c.service]); });
   it('cobertura usa distância a pé e é parecida com a realidade do mapa', () => {
     const [e, s, g] = mk().w.services.cityCoverage; expect(e).toBeGreaterThan(0.8); expect(s).toBeGreaterThan(0.5); expect(g).toBeGreaterThan(0.2); expect(g).toBeLessThan(e);
   });
@@ -59,7 +67,7 @@ describe.skipIf(!has)('regras honestas', { timeout: 60_000 }, async () => {
   it('abre três chamados com lugar, meta e prazo; construir no lugar pedido resolve', () => {
     const s = mk('completo'), M = s.w.mandate; expect(M.open.length).toBe(3); expect(M.open[0].kind).toBe('transito'); for (const c of M.open) { expect(c.title).not.toBe(''); expect(c.due).toBe(RULES.workdays); }
     const c = M.open.find((c) => c.kind === 'cobertura'); if (!c) return; const b = s.w.econ.budget.balance;
-    s.iv.addFacility(c.service, c.x, c.y); expect(c.status).toBe('resolvido'); expect(M.s.approval).toBe(RULES.start + M.solve); expect(s.w.econ.budget.balance).toBe(b - FISCAL.facilityBuild[c.service] + RULES.solveCash);
+    s.iv.addFacility(c.service, c.x, c.y); expect(c.status).toBe('resolvido'); expect(M.s.approval).toBe(RULES.start + M.solve); expect(s.w.econ.budget.balance).toBe(b - FISCAL.facilityBuild[c.service]);
   });
   it('chamado vencido tira aprovação; sete dias no vermelho encerram o mandato', () => {
     const s = mk('completo'), M = s.w.mandate; for (let d = 0; d < 5; d++) midnight(s); expect(M.open.length).toBe(0); expect(M.s.approval).toBe(RULES.start - 3 * M.expire);

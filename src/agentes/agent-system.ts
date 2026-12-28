@@ -422,16 +422,16 @@ export class AgentSystem implements System<World> {
 
   // ---------------- consultas p/ render e métricas ----------------
   /** itera agentes em movimento visível (carro / a pé) */
-  forEachMoving(fn: (x: number, y: number, mode: number, a: number) => void, lead?: number, cars = true) {
+  forEachMoving(fn: (x: number, y: number, mode: number, a: number, dx: number, dy: number) => void, lead?: number, cars = true) {
     const p: [number, number] = [0, 0], t = this.w.clock.t + (lead ?? 0);
     const { traffic } = this.w;
     for (let a = 0; a < this.n; a++) {
       const s = this.state[a];
       if (s === ST.IDLE || s === ST.BUS || !this.alive[a]) continue;
-      if (s === ST.CAR) { if (!cars) continue; const v = this.veh[a]; if (v < 0) continue; traffic.position(v, p, lead); fn(p[0], p[1], 0, a); }
+      if (s === ST.CAR) { if (!cars) continue; const v = this.veh[a]; if (v < 0) continue; traffic.position(v, p, lead); fn(p[0], p[1], 0, a, 0, 0); }
       else {
         const f = Math.min(1, (t - this.wst[a]) / this.wdur[a]);
-        fn(this.wsx[a] + (this.wex[a] - this.wsx[a]) * f, this.wsy[a] + (this.wey[a] - this.wsy[a]) * f, s === ST.WAIT ? 3 : 2, a);
+        fn(this.wsx[a] + (this.wex[a] - this.wsx[a]) * f, this.wsy[a] + (this.wey[a] - this.wsy[a]) * f, s === ST.WAIT ? 3 : 2, a, this.wex[a] - this.wsx[a], this.wey[a] - this.wsy[a]);
       }
     }
   }

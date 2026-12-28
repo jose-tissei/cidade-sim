@@ -2,6 +2,7 @@ import type { Simulation } from '../sim/create.ts';
 import type { Interventions } from '../sim/interventions.ts';
 import { sidesOf, type RenderState } from './state.ts';
 import { callText, figures, LESSON_TEXT, measured, progress, secs } from './call-text.ts';
+import type { Offer } from '../render3d/sites.ts';
 import type { ColorMode } from '../render3d/buildings-mesh.ts';
 import { SERVICE_LABEL } from '../servicos/services-system.ts';
 import { JAM_M } from '../trafego/traffic-system.ts';
@@ -12,7 +13,7 @@ import { RULES, type Call } from '../mandato/mandate-system.ts';
 import { END } from './ui.ts';
 import { arrow, bar, big, btn, esc, icon, kv, lamp, line, money, num, pct, sec } from './ui-kit.ts';
 
-export type Panel = 'cruz' | 'pedido' | 'via' | 'predio' | 'linha' | 'chamados' | 'obras' | 'balanco' | 'transito' | 'onibus' | 'contas' | 'servicos' | 'demanda' | 'menu';
+export type Panel = 'cruz' | 'pedido' | 'via' | 'predio' | 'linha' | 'chamados' | 'obras' | 'balanco' | 'transito' | 'onibus' | 'contas' | 'servicos' | 'demanda' | 'terreno' | 'menu';
 /** o que os painéis leem da interface */
 export interface PanelView {
   readonly sim: Simulation; readonly iv: Interventions; readonly state: RenderState; readonly panel: Panel | null; readonly mobile: boolean;
@@ -20,6 +21,10 @@ export interface PanelView {
   readonly before: Map<number, { wait: number; by: number[]; at: string }>; readonly touched: Map<number, number>;
   /** painel de cruzamento: detalhes abertos, dica pedida; chamado em foco */
   readonly more: boolean; readonly tip: boolean; readonly callId: number;
+  /** terrenos à venda, o escolhido (−1 = nenhum) e o tipo de unidade */
+  readonly offers: Offer[]; readonly pick: number; readonly offerType: number; readonly searching: boolean; readonly sound: { on: boolean };
+  /** instante da simulação em palavras: "amanhã, 6h45" */
+  at(t: number): string;
   kmh(link: number): number;
   /** próxima medida entre os chamados abertos: até quando pular (s) e o texto do botão */
   readonly nextStop: [number, string] | null;
@@ -47,7 +52,7 @@ export function panelBody(v: PanelView): Body {
   switch (v.panel) {
     case 'cruz': return junction(v); case 'pedido': return request(v); case 'via': return road(v); case 'predio': return building(v); case 'linha': return busLine(v);
     case 'chamados': return calls(v); case 'obras': return works(v); case 'balanco': return [head('Início e agora', 'Balanço'), tabs(v) + compareTable(v) + `<div class="bts">${btn('cartao', 'Baixar cartão')}</div>`];
-    case 'transito': return traffic(v); case 'onibus': return buses(v); case 'contas': return finances(v); case 'servicos': return services(v); case 'demanda': return demand(v);
+    case 'transito': return traffic(v); case 'onibus': return buses(v); case 'contas': return finances(v); case 'servicos': return services(v); case 'demanda': return demand(v); case 'terreno': return [head(SERVICE_LABEL[v.offerType], 'Terrenos à venda'), plots(v), buyFoot(v)];
     default: return menu(v);
   }
 }
@@ -67,7 +72,7 @@ function nextUp(v: PanelView, c?: Call, cls = 'larga guia'): string {
   return todo && c ? btn(`chamado:${todo.id}`, 'Próximo pedido', cls) : todo ? '' : v.nextStop ? btn('pular', v.nextStop[1], cls) : M.canVote ? btn('eleicao', 'Ir para a eleição', 'larga guia') : '';
 }
 /** cabeçalho de resultado de um chamado encerrado */
-const ended = (v: PanelView, c: Call) => { const M = v.sim.world.mandate, ok = c.status === 'resolvido', [was, now, goal] = figures(c); return big(now, '', ok ? 'Pedido resolvido' : 'Prazo vencido', `Antes: ${was}. Meta: ${goal}.<br><b class="meta">${ok ? `+${M.gain(c)} de aprovação` : M.loss(c) ? `−${M.loss(c)} de aprovação` : 'Não tira pontos'}</b>${ok ? `e ${money(RULES.solveCash)} para o caixa` : ''}`); };
+const ended = (v: PanelView, c: Call) => { const M = v.sim.world.mandate, ok = c.status === 'resolvido', [was, now, goal] = figures(c); return big(now, '', ok ? 'Pedido resolvido' : 'Prazo vencido', `Antes: ${was}. Meta: ${goal}.<br><b class="meta">${ok ? `+${M.gain(c)} de aprovação` : M.loss(c) ? `−${M.loss(c)} de aprovação` : 'Não tira pontos'}</b>`); };
 /** dica: nas lições aparece sempre; nos demais, só se pedir */
 const tip = (v: PanelView, c: Call, hint: string) => (c.lesson === 'instalar' || c.lesson === 'faixas' ? '' /* o botão logo abaixo já diz o que fazer e quanto custa */ : c.lesson || v.tip ? `<p class="dica">${hint}</p>` : `<div class="bts">${btn('dica', 'Ver uma dica', 'sec')}</div>`);
 
@@ -116,17 +121,26 @@ function junction(v: PanelView): Body {
   }
   return [cab, h, (c ? done : last && last.id === v.callId) ? nextUp(v, last, more ? 'larga sec' : undefined) : ''];
 }
+/** terrenos à venda: o que há em cada um, quem ele atende e quanto custa com a obra */
+const plots = (v: PanelView, c?: Call) => {
+  if (v.searching) return '<p class="dica">Procurando terrenos à venda…</p>'; const B = FISCAL.facilityBuild[v.offerType], days = FISCAL.facilityDays[v.offerType];
+  return `<p class="dica">${v.pick < 0 ? `A obra custa ${money(B)}. Escolha o terreno, no mapa ou aqui:` : 'O terreno escolhido está em branco no mapa.'}</p>` + v.offers.map((o, i) => {
+    const far = c?.kind === 'cobertura' && o.served < c.goal, who = c?.kind === 'cobertura' ? `Atende ${pct(o.served)} da área${far ? `; a meta é ${pct(c.goal)}` : ''}.` : c?.kind === 'escola' ? `A ${num(Math.hypot(o.x - c.x, o.y - c.y))} m da escola cheia.` : `Mais ${num(o.gain)} moradores a pé.`;
+    return `<button class="peca lote" data-act="terreno:${i}" aria-pressed="${i === v.pick}"><i>${i + 1}</i><span class="t">${o.tag}</span><b class="n">${money(o.land)}</b><small>${far ? `<em>${who}</em>` : who} ${o.gone ? `Derruba ${o.gone} ${o.gone > 1 ? 'construções' : 'construção'}` : 'Terreno vazio'}${o.lots > 1 ? `, ${o.lots} lotes` : ''}${o.street ? `, ${esc(o.street)}` : ''}.${i === v.pick ? ` Terreno ${money(o.land)} + obra ${money(B)}. Abre em ${days} ${days > 1 ? 'dias' : 'dia'}.` : ''}</small></button>`;
+  }).join('') + '<p class="nota">Lotes reais da prefeitura. Preços e venda são inventados para o jogo.</p>';
+};
+const buyFoot = (v: PanelView) => (v.pick < 0 ? '' : btn('comprar', `Comprar e construir por ${money(v.offers[v.pick].land + FISCAL.facilityBuild[v.offerType])}`, 'larga guia'));
 /** chamado de serviço ou de ônibus: o pedido, a dica e o botão de esperar o resultado */
 function request(v: PanelView): Body {
   const w = v.sim.world, c = w.mandate.s.calls.find((c) => c.id === v.callId); if (!c) return calls(v); const x = callText(w, c), open = c.status === 'aberto',
   done = !open || w.mandate.acted(c);
-  let h = !open ? ended(v, c) : (done ? '' : lesson(v, c) + `<p class="pedido">${x.ask}</p>`) + ((c.kind === 'onibus' && !c.seen.length) || (c.kind === 'cobertura' && open) /* a frase do pedido já diz quanto é hoje */ ? '' : bar(measured(c) || 'Progresso', '', progress(c)));
+  let h = !open ? ended(v, c) : (done || v.pick >= 0 ? '' : lesson(v, c) + `<p class="pedido">${x.ask}</p>`) + ((c.kind === 'onibus' && !c.seen.length) || (c.kind === 'cobertura' && open) /* a frase do pedido já diz quanto é hoje */ ? '' : bar(measured(c) || 'Progresso', '', progress(c)));
   if (!open) h += c.kind === 'cobertura' ? '<p>No mapa, azul é quem agora chega a pé.</p>' : '';
   else if (c.kind === 'onibus') {
     const hw = w.transit.lines[c.line!].headwayPeak;
     h += `<p class="dica">${done ? 'Intervalo mudado. O resultado sai depois de um dia útil inteiro.' : x.hint}</p><div class="passo"><span><b>Passa a cada</b><small>no pico; fora dele, o dobro</small></span>${btn('hw-linha:-3', '−3', done ? '' : 'guia', hw - 3 < 3, 'Diminuir o intervalo')}<output class="t">${num(hw)} min</output>${btn('hw-linha:3', '+3', '', hw + 3 > 60, 'Aumentar o intervalo')}</div>`;
-  } else h += `<p class="dica">${done ? 'Escola pronta. Os alunos mudam para ela à meia-noite.' : x.hint}</p>`;
-  return [`<span class="sit">Chamado${open ? ` · ${daysLeft(v, c)}` : ''}</span><span class="t">${esc(x.title)}</span><span class="onde">${esc(x.place)}</span>${X}`, h, done ? nextUp(v, c) : ''];
+  } else { const o = w.mandate.work(c); h += o ? `<p class="dica">Obra em andamento. Abre ${v.at(o.ready)}.</p>` : done ? '<p class="dica">Escola pronta. Os alunos mudam para ela à meia-noite.</p>' : plots(v, c); }
+  return [`<span class="sit">Chamado${open ? ` · ${daysLeft(v, c)}` : ''}</span><span class="t">${esc(x.title)}</span><span class="onde">${esc(x.place)}</span>${X}`, h, done ? nextUp(v, c) : c.kind === 'onibus' ? '' : buyFoot(v)];
 }
 
 function road(v: PanelView): Body {
@@ -134,7 +148,7 @@ function road(v: PanelView): Body {
   const flow = T.inflow[e] + (two ? T.inflow[eb] : 0), bl = g.busLane[e] === 1, BL = v.iv.busLaneLinks(l, !bl), lines = w.transit.lines.filter((x) => !x.back && w.transit.pair(x.id).some((p) => p.edges.includes(e) || (two && p.edges.includes(eb)))), t = T.shownTime(w.clock.t, v.sim.engine.lead);
   const ends = [e, eb].filter((x) => x >= 0).map((x) => { const q = T.queued[x]; return `<div class="apr">${lamp(N.sig[x] >= 0 ? N.light(x, t) : N.yields(x) ? 'cede' : 'pref')}${arrow(heading(v, x))}<span>${N.sig[x] >= 0 ? `Semáforo, verde ${num(N.green(x))} de ${CYCLE_S} s` : N.inner[x] ? 'Dentro do cruzamento' : N.yields(x) ? 'Dá a preferência' : 'Preferencial'}<small>${q >= 1 ? `fila de ${num(q)} carros (${num(Math.min(g.eLen[x], (q * JAM_M) / g.eLanes[x]))} m)${T.spill[x] > 0 ? ', barrada à frente' : ''}` : 'sem fila'}</small></span><b>${sec(T.wait[x])}</b></div>`; }).join('');
   return [`<span class="sit">${ROAD_KIND[g.data.cls[l]].split(' ')[0] === g.name(l).split(' ')[0] ? 'Trecho de via' : ROAD_KIND[g.data.cls[l]]}</span><span class="ruas">${street(g.name(l))}</span>${X}`,
-    `${big(shut ? '0' : num(T.vNow[e] * 3.6), 'km/h', shut ? 'via fechada' : 'é a velocidade agora', `${num(flow)} carros por hora, ${num(g.data.len[l])} m, ${two ? 'mão dupla' : 'mão única'}`)}
+    `${big(shut ? '0' : num(T.vNow[e] * 3.6), 'km/h', shut ? 'via fechada' : 'é a velocidade agora', `${shut ? '' : `<b class="meta">Com a rua livre: ${num(g.eVf[e] * 3.6)} km/h</b>`}${num(flow)} carros por hora, ${num(g.data.len[l])} m, ${two ? 'mão dupla' : 'mão única'}`)}
     ${!can('speed') ? '' : `<div class="passo"><span><b>Limite</b><small>até ${maxV} km/h; mudar custa ${money(FISCAL.speedChange)}</small></span>${btn('limite:-10', '−10', '', k <= 10, 'Baixar 10 km/h')}<output class="t">${k}</output>${btn('limite:10', '+10', '', k + 10 > maxV, 'Subir 10 km/h')}</div>`}
     ${!can('lanes') ? '' : `<div class="passo"><span><b>Faixas por sentido</b><small>${n < maxL ? `mais uma custa ${money(v.iv.lanesCost(l, n + 1))}` : 'não cabe outra'}</small></span>${btn('faixa:-1', '−1', '', n <= 1, 'Tirar uma faixa')}<output class="t">${n}</output>${btn('faixa:1', '+1', '', n >= maxL, 'Abrir uma faixa')}</div>`}
     ${can('buslane') && BL.includes(l) ? `<div class="passo"><span><b>Faixa só de ônibus</b><small>${bl ? 'os carros têm uma faixa a menos' : `${num(BL.reduce((a, x) => a + g.data.len[x], 0) / 1000, 1)} km desta via por ${money(v.iv.busLaneCost(BL))}`}</small></span>${btn(`so-onibus:${bl ? 0 : 1}`, bl ? 'Apagar' : 'Pintar')}</div>` : ''}
@@ -163,7 +177,7 @@ function building(v: PanelView): Body {
 // ---------------- mandato ----------------
 function callCard(v: PanelView, c: Call) {
   const x = callText(v.sim.world, c), open = c.status === 'aberto', acted = open && v.sim.world.mandate.acted(c), last = open && c.due - v.sim.engine.clock.day <= 1, goal = c.kind === 'transito' ? `${secs(c.base, c.goal)} → ${secs(c.goal, c.goal)} de espera` : c.kind === 'escola' ? `${num(c.base)} alunos além das vagas` : c.kind === 'onibus' ? `${num(c.base)} → ${num(c.goal)} embarques por dia` : `${pct(c.base)} → ${pct(c.goal)} com acesso a pé`;
-  return `<button class="peca cham ${c.status}" data-act="chamado:${c.id}"><span class="t">${esc(x.title)}</span><span class="prazo ${c.status === 'vencido' || last ? 'r' : c.status === 'resolvido' ? 'v' : ''}">${open ? daysLeft(v, c) : c.status}</span><span class="txt">${esc(x.place)}<b>${goal}</b>${open ? measured(c) : ''}</span>${open ? `<span class="barra"><i style="width:${Math.round(Math.max(0, Math.min(100, progress(c))))}%"></i></span><span class="ir">${acted ? 'Obra feita. Esperando o resultado.' : 'Mostrar no mapa'}</span>` : ''}</button>`;
+  return `<button class="peca cham ${c.status}" data-act="chamado:${c.id}"><span class="t">${esc(x.title)}</span><span class="prazo ${c.status === 'vencido' || last ? 'r' : c.status === 'resolvido' ? 'v' : ''}">${open ? daysLeft(v, c) : c.status}</span><span class="txt">${esc(x.place)}<b>${goal}</b>${open ? measured(c) : ''}</span>${open ? `<span class="barra"><i style="width:${Math.round(Math.max(0, Math.min(100, progress(c))))}%"></i></span><span class="ir">${acted ? (v.sim.world.mandate.work(c) ? `Em obra. Abre ${v.at(v.sim.world.mandate.work(c)!.ready)}.` : 'Obra feita. Esperando o resultado.') : 'Mostrar no mapa'}</span>` : ''}</button>`;
 }
 function calls(v: PanelView): Body {
   const m = v.sim.world.mandate, s = m.s, clock = v.sim.engine.clock, left = m.rules.days - clock.day, open = m.open, past = s.calls.filter((c) => c.status !== 'aberto').reverse(), w = s.weeks.at(-1), fresh = !m.rules.weeks && open.some((c) => c.opened === clock.day);
@@ -174,7 +188,7 @@ function calls(v: PanelView): Body {
   if (vote && open.length) h += '<p class="dica">Agora vale voto: resolva pelo menos dois destes pedidos para se reeleger.</p>';
   if (w) h += `<p><b>Semana ${w.n}: ${sign(w.total)}.</b> Trânsito ${sign(w.traffic)}, serviços ${sign(w.services)}, contas ${sign(w.cash)}.</p>`;
   if (!s.outcome || open.length) h += `<h3 class="t">${open.length ? 'O que a cidade pede' : 'Tudo atendido'}</h3>${open.map((c) => callCard(v, c)).join('') || `<p>${m.rules.weeks ? (m.canVote ? 'Não há mais pedidos. Você já pode ir para a eleição.' : 'O próximo pedido chega amanhã.') : 'Os próximos chamados chegam na segunda-feira.'}</p>${m.on && !m.rules.weeks ? `<div class="bts">${btn('segunda', 'Passar até segunda-feira', 'larga')}</div>` : ''}`}`;
-  if (open.length) h += `<p class="nota">${m.rules.weeks && open.some((c) => c.lesson) && open.some((c) => !c.lesson) ? `Pedido que ensina: +${RULES.lesson}, sem risco. Pedido que vale voto: +${RULES.vote}, ou −${RULES.vote} se vencer. Cada um resolvido traz ${money(RULES.solveCash)}.` : `Resolver: +${m.gain(pts)} e ${money(RULES.solveCash)}. Deixar vencer: ${m.loss(pts) ? `−${m.loss(pts)}` : 'não tira pontos'}.`} São problemas da simulação, não dados reais destes lugares.</p>`;
+  if (open.length) h += `<p class="nota">${m.rules.weeks && open.some((c) => c.lesson) && open.some((c) => !c.lesson) ? `Pedido que ensina: +${RULES.lesson}, sem risco. Pedido que vale voto: +${RULES.vote}, ou −${RULES.vote} se vencer.` : `Resolver: +${m.gain(pts)}. Deixar vencer: ${m.loss(pts) ? `−${m.loss(pts)}` : 'não tira pontos'}.`} São problemas da simulação, não dados reais destes lugares.</p>`;
   if (past.length) h += `<h3 class="t">Encerrados</h3>${past.slice(0, 12).map((c) => callCard(v, c)).join('')}`;
   return [head(m.rules.name, 'Chamados'), h, fresh && clock.paused && m.on ? btn('comecar', 'Começar a semana', 'larga') : m.on ? nextUp(v) : ''];
 }
@@ -182,7 +196,7 @@ function works(v: PanelView): Body {
   const L = v.sim.world.mandate.s.works.slice().reverse();
   return [head('Antes e depois', 'Obras'), tabs(v) + (L.length ? '' : '<p>Nenhuma obra viária ainda. Mexa num semáforo, numa faixa ou num limite: depois de dois dias úteis, o placar aparece aqui.</p>') + L.map((k) => {
     const d = k.after - k.before;
-    return `<h3 class="t">${esc(k.label)}</h3>${k.done ? big(num(k.after), 's', d < -0.5 ? `Melhorou ${sec(-d)}` : d > 0.5 ? `Piorou ${sec(d)}` : 'Não mudou', `Espera no pico. Antes: ${sec(k.before)}`, d > 0.5 ? 'pior' : '') : `<p>Medindo: ${k.seen.length} de 2 dias úteis. Antes: ${sec(k.before)} de espera no pico.</p>`}${kv('Custo', k.cost ? money(k.cost) : 'nenhum')}${k.worst ? kv('Quem perdeu', `${sec(k.worst.before)} → ${sec(k.worst.after)}`) + `<p>${esc(k.worst.label)}</p>` : ''}`;
+    return `<h3 class="t">${esc(k.label)}</h3>${k.done ? big(num(k.after), 's', d < -0.5 ? `Melhorou ${sec(-d)}` : d > 0.5 ? `Piorou ${sec(d)}` : 'Não mudou', `Espera no pico. Antes: ${sec(k.before)}`, d > 0.5 ? 'pior' : '') : `<p>Medindo: ${k.seen.length} de 2 dias úteis. Antes: ${sec(k.before)} de espera no pico.</p>`}${kv('Custo', k.cost ? money(k.cost) : 'nenhum')}${k.worst ? kv('Quem perdeu', `${sec(k.worst.before)} → ${sec(k.worst.after)}`) + `<p>${esc(k.worst.label)}${v.sim.world.mandate.harm(k) ? `. −${v.sim.world.mandate.harm(k)} de aprovação` : ''}</p>` : ''}`;
   }).join('')];
 }
 /** Maringá do início × a do jogador */
@@ -212,7 +226,7 @@ function buses(v: PanelView): Body {
 function finances(v: PanelView): Body {
   const b = v.sim.world.econ.budget, m = Math.max(b.revenueDay, b.expenseDay, 1);
   return [head('Maringá', 'Contas'), tabs(v) + `<div class="gr"><span class="t n menor">${money(b.balance)}</span><div><b>em caixa</b></div></div>` + (b.revenueDay ? `<h3 class="t">Ontem</h3>${bar('Receita', money(b.revenueDay), (b.revenueDay / m) * 100)}${bar('Despesa', money(b.expenseDay), (b.expenseDay / m) * 100, true)}${kv('Saldo do dia', money(b.revenueDay - b.expenseDay))}<p>No fim de semana rodam menos ônibus e a despesa cai.</p>` : '<p>As contas fecham à meia-noite.</p>')
-    + `<h3 class="t">Quanto custa</h3>${kv('Escola', money(FISCAL.facilityBuild[0]))}${kv('Saúde', money(FISCAL.facilityBuild[1]))}${kv('Segurança', money(FISCAL.facilityBuild[2]))}${kv('Faixa nova, por km e sentido', money(FISCAL.laneBuildKm))}${kv('Semáforo', money(FISCAL.signalBuild))}${kv('Linha de ônibus', money(FISCAL.busLineBuild))}${kv('Mudar limite de velocidade', money(FISCAL.speedChange))}${kv('Via fechada, por dia', money(FISCAL.closedPerDay))}<p class="nota">Valores inventados para o jogo ter equilíbrio. Não são o orçamento real.</p>`];
+    + `<h3 class="t">Quanto custa</h3>${kv('Obra de escola', money(FISCAL.facilityBuild[0]))}${kv('Obra de saúde', money(FISCAL.facilityBuild[1]))}${kv('Obra de segurança', money(FISCAL.facilityBuild[2]))}${kv('Terreno, por m²', `R$ ${num(FISCAL.landMin)} a ${num(FISCAL.landMin + FISCAL.landTop)}`)}${kv('Faixa nova, por km e sentido', money(FISCAL.laneBuildKm))}${kv('Semáforo', money(FISCAL.signalBuild))}${kv('Linha de ônibus', money(FISCAL.busLineBuild))}${kv('Mudar limite de velocidade', money(FISCAL.speedChange))}${kv('Via fechada, por dia', money(FISCAL.closedPerDay))}<p class="nota">Valores inventados para o jogo ter equilíbrio. Não são o orçamento real.</p>`];
 }
 function services(v: PanelView): Body {
   const w = v.sim.world, V = w.services.cityCoverage, F = w.city.facilities; let ex = 0, n = 0; for (let f = 0; f < F.x.length; f++) { const x = w.agents.schoolExcess(f); if (x) { ex += x; n++; } }
@@ -227,5 +241,5 @@ const CREDITS = '<h3 class="t">Créditos</h3><p>Ruas e prédios: © OpenStreetMa
 const m0 = (v: PanelView) => (v.sim.world.mandate.on ? `<div class="bts">${btn('tutorial', 'Rever tutorial', 'sec')}</div>` : '');
 function menu(v: PanelView): Body {
   const s = v.state, ck = (a: string, t: string, on: boolean) => `<label class="campo">${t}<input type="checkbox" data-act="${a}"${on ? ' checked' : ''}></label>`, C: [ColorMode, string][] = [['realista', 'realista'], ['uso', 'por uso'], ['altura', 'por altura'], ['origem', 'origem da altura']];
-  return [head('Cidade-Sim', 'Menu'), ck('agentes', 'Mostrar carros e pessoas', s.showAgents) + ck('lotes', 'Mostrar prédios e lotes', s.showLots) + `<label class="campo">Cor dos prédios<select data-act="cor">${C.map(([k, t]) => `<option value="${k}"${k === v.bcolor ? ' selected' : ''}>${t}</option>`).join('')}</select></label><div class="bts">${btn('salvar', 'Salvar')}${btn('carregar', 'Carregar', 'sec')}${btn('nova', 'Nova partida', 'sec')}</div>${v.sim.world.mandate.s.taught.length ? `<h3 class="t">O que você já viu</h3>${v.sim.world.mandate.s.taught.map((l) => `<p><b>${LESSON_TEXT[l][0]}.</b> ${LESSON_TEXT[l][1]}</p>`).join('')}` : ''}${m0(v)}${v.sim.world.mandate.guided ? `<div class="bts">${btn('libera', 'Já sei jogar: liberar tudo', 'sec')}</div>` : ''}${CREDITS}<h3 class="t">Suas decisões</h3><div id="reg">${v.log.slice(0, 60).map((l) => `<div>${esc(l)}</div>`).join('') || 'Nenhuma ainda.'}</div>`];
+  return [head('Cidade-Sim', 'Menu'), ck('agentes', 'Mostrar carros e pessoas', s.showAgents) + ck('lotes', 'Mostrar prédios e lotes', s.showLots) + ck('som', 'Som', v.sound.on) + `<label class="campo">Cor dos prédios<select data-act="cor">${C.map(([k, t]) => `<option value="${k}"${k === v.bcolor ? ' selected' : ''}>${t}</option>`).join('')}</select></label><div class="bts">${btn('salvar', 'Salvar')}${btn('carregar', 'Carregar', 'sec')}${btn('nova', 'Nova partida', 'sec')}</div>${v.sim.world.mandate.s.taught.length ? `<h3 class="t">O que você já viu</h3>${v.sim.world.mandate.s.taught.map((l) => `<p><b>${LESSON_TEXT[l][0]}.</b> ${LESSON_TEXT[l][1]}</p>`).join('')}` : ''}${m0(v)}${v.sim.world.mandate.guided ? `<div class="bts">${btn('libera', 'Já sei jogar: liberar tudo', 'sec')}</div>` : ''}${CREDITS}<h3 class="t">Suas decisões</h3><div id="reg">${v.log.slice(0, 60).map((l) => `<div>${esc(l)}</div>`).join('') || 'Nenhuma ainda.'}</div>`];
 }

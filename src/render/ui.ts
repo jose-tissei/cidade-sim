@@ -1,13 +1,16 @@
 import type { Simulation } from '../sim/create.ts';
 import { Interventions, type Result } from '../sim/interventions.ts';
+import { JunctionPreview } from '../trafego/previa.ts';
 import { COVER, sidesOf, type LayerId, type RenderState, type Side } from './state.ts';
 import { StreetLabels } from './labels.ts';
 import { type CallText, callText, figures, secs } from './call-text.ts';
+import { Sound } from './som.ts';
 import { Tutorial, tutorialSeen } from './tutorial.ts';
 import { Viewport } from './viewport.ts';
 import { SPEEDS } from '../core/clock.ts';
 import { SERVICE_LABEL } from '../servicos/services-system.ts';
 import { HEIGHT_SRC, USES, type BuildingCell, type BuildingStore } from '../predios/store.ts';
+import type { Offer, SiteSearch } from '../render3d/sites.ts';
 import type { Renderer3D } from '../render3d/renderer3d.ts';
 import type { ColorMode } from '../render3d/buildings-mesh.ts';
 import { FISCAL } from '../economia/params.ts';
@@ -21,17 +24,20 @@ type Tool = 'inspect' | 'close' | 'signal' | 'bus' | 'service0' | 'service1' | '
 interface Note { title: string; text: string; cls?: string; secs?: number; /** fica até o jogador tocar */ stay?: boolean; undo?: boolean; act?: [string, string] }
 
 const UNDO_S = 10;
+/** a prévia do cruzamento passa 6× mais depressa: um ciclo do semáforo em 15 s */
+const PREVIEW_X = 6;
 const WD = ['seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom'], WDL = ['segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado', 'domingo'];
 /** ferramenta → o que precisa ter sido apresentado */
 const NEEDS: Partial<Record<Tool, Unlock>> = { close: 'close', signal: 'signal', bus: 'bus', service0: 'service0', service1: 'service1', service2: 'service2' };
+const lots = (t: number) => `Toque no mapa para ver terrenos à venda por perto. A obra custa ${money(FISCAL.facilityBuild[t])}, mais o terreno.`;
 const TOOLS: [Tool, string, string][] = [
   ['inspect', 'Ver de perto', 'Toque numa rua ou num prédio para ver os dados.'],
   ['close', 'Fechar via', `Toque numa via para fechar a rua num raio de 1,5 km, ou reabrir. Custa ${money(FISCAL.closedPerDay)} por dia.`],
   ['signal', 'Cruzamento', 'Toque numa esquina para ver quem espera e o que dá para mudar.'],
   ['bus', 'Linha de ônibus', ''],
-  ['service0', 'Escola', `Custa ${money(FISCAL.facilityBuild[0])}. Toque no mapa para construir.`],
-  ['service1', 'Saúde', `Custa ${money(FISCAL.facilityBuild[1])}. Toque no mapa para construir.`],
-  ['service2', 'Segurança', `Custa ${money(FISCAL.facilityBuild[2])}. Toque no mapa para construir.`],
+  ['service0', 'Escola', lots(0)],
+  ['service1', 'Saúde', lots(1)],
+  ['service2', 'Segurança', lots(2)],
 ];
 const LAYERS: [LayerId, string][] = [['trafego', 'Tráfego'], ['populacao', 'População'], ['cobertura', 'Cobertura'], ['atratividade', 'Atratividade']];
 export const END: Record<Outcome, [string, string]> = {
@@ -42,7 +48,7 @@ export const END: Record<Outcome, [string, string]> = {
 /** Interface "Encosta da Catedral": HUD, ferramentas, um painel por vez e avisos. Não contém regra de simulação. */
 export class UI implements PanelView {
   readonly vp = new Viewport();
-  readonly state: RenderState = { layer: 'trafego', coverageType: 0, sides: null, zone: null, line: -1, hoverNodes: [], selectedNodes: [], hoverLink: -1, selectedLink: -1, draftStops: [], ghost: null, showAgents: true, showLots: true };
+  readonly state: RenderState = { layer: 'trafego', coverageType: 0, sides: null, zone: null, line: -1, hoverNodes: [], selectedNodes: [], hoverLink: -1, selectedLink: -1, draftStops: [], ghost: null, plots: [], rush: -1, showAgents: true, showLots: true };
   private tool: Tool = 'inspect'; panel: Panel | null = null; bcolor: ColorMode = 'realista';
   iv!: Interventions; sim!: Simulation;
   private lastPanel = 0; log: string[] = []; private headway = 10; lineId = -1; private hint = '';
@@ -50,7 +56,9 @@ export class UI implements PanelView {
   /** mapa 3D: o Three.js carrega depois da interface; sem WebGL, fica null */
   r3: Renderer3D | null = null; private labels: StreetLabels;
   more = false; tip = false; callId = -1; private sides: Side[] = [];
-  private tut = new Tutorial(this);
+  private tut = new Tutorial(this); readonly sound = new Sound();
+  /** terrenos à venda na tela e o escolhido */
+  offers: Offer[] = []; pick = -1; offerType = 0; private search: SiteSearch | null = null;
   onSave: () => void = () => {}; onLoad: (f: File) => void = () => {}; onStart: (id: string) => void = () => {};
   private reduce = matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -69,7 +77,7 @@ export class UI implements PanelView {
     this.log = []; this.before.clear(); this.touched.clear(); this.clearSel(); this.close(); this.notes.length = 0; this.dismiss(); this.lvl = '';
     const mine = <T>(f: (e: T) => void) => (e: T) => { if (this.sim === sim) f(e); }; // partida trocada não fala mais
     bus.on('intervention', mine((e) => { this.log.unshift(`${this.when(e.simTime)}: ${e.label}`); })); bus.on('intervention:undone', mine((e) => { this.log.unshift(`Desfez: ${e.label}`); }));
-    bus.on('mandate:call', mine((e) => this.onCall(e.id, e.status))); bus.on('mandate:week', mine(() => this.onWeek())); bus.on('mandate:end', mine(() => this.onEnd()));
+    bus.on('mandate:call', mine((e) => this.onCall(e.id, e.status))); bus.on('mandate:week', mine(() => this.onWeek())); bus.on('mandate:end', mine(() => this.onEnd())); bus.on('facility:ready', mine((e) => this.onReady(e.id, e.type)));
     bus.on('work:result', mine((e) => this.onWork(e.index)));
     this.setTool('inspect'); this.panels();
   }
@@ -110,7 +118,10 @@ export class UI implements PanelView {
       case 'parar': this.setSpeed(0); return this.panels();
       case 'eleicao': return this.mandate.vote();
       case 'tutorial': return this.tut.start(true);
-      case 'aqui': { const c = this.mandate.open.find((c) => c.id === +x); if (c) this.build(c.service, c.x, c.y); return; }
+      case 'terreno': return this.choose(+x);
+      case 'comprar': return this.buy();
+      case 'visitar': this.dismiss(); return this.visit(() => this.r3!.unitSpot(x, this.mobile ? 8.5 : 13));
+      case 'som': return this.sound.set(val === 'true');
       case 'ver': { const l = +x; this.unfocus(); this.setTool('inspect'); s.selectedLink = l; this.openPanel('via'); return this.goTo(g.nodeX[g.data.a[l]], g.nodeY[g.data.a[l]], this.mobile ? 0.8 : 1.2); }
       case 'segunda': return this.skip((this.sim.engine.clock.day - this.sim.engine.clock.weekday + 7) * 86400 + 60);
       case 'efeito': return this.skip(this.sim.engine.clock.t + 930);
@@ -175,7 +186,7 @@ export class UI implements PanelView {
     });
     both('pointermove', (e) => {
       const p = rel(e);
-      if (!pts.has(e.pointerId)) { if (e.pointerType === 'mouse') this.hover(p.x, p.y); return; }
+      if (!pts.has(e.pointerId)) { if (e.pointerType === 'mouse') this.mouse = [p.x, p.y]; return; }
       const prev = pts.get(e.pointerId)!; pts.set(e.pointerId, p);
       if (pts.size >= 2 && pinch) {
         const n = pinchState();
@@ -196,8 +207,10 @@ export class UI implements PanelView {
       if (onPin && t?.moved) dragged = performance.now();
       if (pts.size === 0) tap = null;
     };
-    both('pointerup', end); both('pointercancel', end);
+    both('pointerup', end); both('pointercancel', end); c.addEventListener('pointerleave', () => { this.mouse = null; this.state.hoverLink = -1; this.state.hoverNodes = []; if (this.pick < 0) this.state.ghost = null; });
   }
+  /** cursor parado ou andando sobre o mapa: conferido uma vez por quadro, e não a cada evento do mouse */
+  private mouse: [number, number] | null = null; private hovered = '';
   private zoomAt(x: number, y: number, f: number) { this.r3?.zoomAt(x, y, f); }
   private worldAt(sx: number, sy: number): [number, number] { return this.r3 ? this.r3.ground(sx, sy) : [this.vp.toWorldX(sx), this.vp.toWorldY(sy)]; }
   screenAt(x: number, y: number): [number, number] | null { return this.r3 ? this.r3.screen(x, y) : [this.vp.toScreenX(x), this.vp.toScreenY(y)]; }
@@ -261,6 +274,7 @@ export class UI implements PanelView {
   get nextStop(): [number, string] | null { const M = this.mandate; return M.on ? M.open.filter((c) => M.acted(c)).map((c) => this.skipTo(c)).sort((a, b) => a[0] - b[0])[0] ?? null : null; }
   private skipTo(c: Call): [number, string] {
     const k = this.sim.engine.clock, work = (n: number) => { while (n % 7 > 4) n++; return n; };
+    const o = this.mandate.work(c); if (o) return [o.ready + 60, 'Passar até a obra abrir'];
     if (c.kind === 'escola') return [(k.day + 1) * 86400 + 120, 'Passar até a meia-noite'];
     if (c.kind === 'onibus') { const n = work(k.hour < 6 ? k.day : k.day + 1); return [(n + 1) * 86400 + 120, `Passar até o fim de ${WDL[n % 7]}`]; }
     const n = work(k.hour < 9 ? k.day : k.day + 1); return [n * 86400 + 9 * 3600 + 120, n === k.day ? 'Ver a manhã' : `Passar até ${WDL[n % 7]}, 9h`];
@@ -304,7 +318,7 @@ export class UI implements PanelView {
     const [x, y] = this.worldAt(sx, sy), g = this.sim.world.graph, s = this.state;
     s.hoverLink = this.tool === 'inspect' || this.tool === 'close' ? g.nearestLink(x, y, 14 / this.vp.k) : -1;
     s.hoverNodes = this.tool === 'signal' ? this.junctionAt(x, y) : [];
-    s.ghost = this.tool.startsWith('service') ? { x, y, type: +this.tool.slice(7) } : null;
+    if (this.pick < 0) s.ghost = this.tool.startsWith('service') && !this.offers.length && !this.search && !this.tut.on ? { x, y, type: +this.tool.slice(7) } : null;
   }
   private click(sx: number, sy: number) {
     const B = document.body.classList; if (B.contains('leque') || B.contains('camadas')) { B.remove('leque', 'camadas'); return this.buildDock(); }
@@ -322,16 +336,41 @@ export class UI implements PanelView {
     } else if (this.tool === 'bus') {
       const n = g.nearestNode(x, y, 400); if (n >= 0) { s.draftStops.push([g.nodeX[n], g.nodeY[n]]); this.ribbon(); }
     } else {
-      if (this.panel && this.panel !== 'pedido' && this.mobile) return this.close();
-      const c = this.call, far = c?.status === 'aberto' && c.service >= 0 && Math.hypot(c.x - x, c.y - y) > (c.kind === 'escola' ? 1500 : RULES.covRadius); if (far) return this.note({ title: 'Longe do pedido', text: 'Toque no losango amarelo para construir no lugar certo.', secs: 6 }, true);
-      this.build(+this.tool.slice(7), x, y);
+      const i = this.offers.findIndex(({ site: o }) => { const ex = x - o.x, ey = y - o.y, f = -(ex * o.nx + ey * o.ny); return f > -3 && f < o.d + 3 && Math.abs(ey * o.nx - ex * o.ny) < o.w / 2 + 3; }); if (i >= 0) return this.choose(i);
+      if (this.panel && this.panel !== 'pedido' && this.panel !== 'terreno' && this.mobile) return this.close();
+      const c = this.call, far = c?.status === 'aberto' && c.service >= 0 && Math.hypot(c.x - x, c.y - y) > (c.kind === 'escola' ? 1500 : RULES.covRadius); if (far) return this.note({ title: 'Longe do pedido', text: 'Uma unidade ali não ajudaria este bairro. Procure mais perto.', secs: 6 }, true);
+      const near = c?.status === 'aberto' && c.service >= 0; if (!near) this.unfocus(); this.lookFor(+this.tool.slice(7), x, y, 260, near && c.kind === 'cobertura' ? this.state.zone : null); if (!near) this.openPanel('terreno');
     }
   }
-  /** constrói e mostra o efeito no lugar pedido; depois larga a ferramenta, para o próximo toque não gastar de novo */
-  private build(type: number, x: number, y: number) {
-    const c = this.call, r = this.iv.addFacility(type, x, y), n = SERVICE_LABEL[type]; this.vp.version++; if (!r.ok) return this.tell(r); const id = r.id!; this.visit(() => this.r3!.unitSpot(id, this.mobile ? 8.5 : 13));
-    if (c?.status === 'resolvido') this.iv.last = null; /* já valeu pontos: não volta atrás */ else this.tell(r, `${n}: obra pronta`, `Custou ${money(r.cost)}. ${type === 0 ? 'Os alunos chegam à meia-noite.' : `Na cidade toda, ${n.toLowerCase()} a pé: ${pct(r.before!, 1)} → ${pct(r.after!, 1)}.`}${this.played && !c && this.mandate.on ? ' A aprovação só muda no balanço de domingo.' : ''}`);
-    if (c && (c.status === 'resolvido' || this.mandate.acted(c))) { this.tool = 'inspect'; this.state.ghost = null; this.buildTools(); this.ribbon(); this.buildDock(); } this.panels();
+  // ---------------- terrenos e obras ----------------
+  /** procura terrenos à venda em volta de um ponto; o resultado chega em alguns quadros */
+  private lookFor(type: number, x: number, y: number, r: number, zone: RenderState['zone']) { this.dropOffers(); this.offerType = type; this.search = this.r3?.search(type, x, y, r, zone ?? undefined) ?? null; this.panels(); }
+  private dropOffers() { this.search = null; this.offers = []; this.pick = -1; this.state.plots = []; this.state.ghost = null; }
+  get searching() { return !!this.search; }
+  private stepSearch() { const q = this.search; if (!q) return; q.step(); if (!q.done) return; this.search = null; this.offers = q.offers(this.call?.kind === 'cobertura' ? this.call.goal : 0); this.plots(); this.panels(); }
+  private plots() { const o = this.offers[this.pick]; this.state.plots = this.offers.map((q) => ({ site: q.site, on: q === o })); this.state.ghost = o ? { x: o.x, y: o.y, type: this.offerType } : null; }
+  /** escolhe um terreno e chega perto, para ver o que há nele */
+  private choose(i: number) { const o = this.offers[i]; if (!o) return; this.pick = i; this.plots(); this.panels(); this.goTo(o.x, o.y, this.mobile ? 2.6 : 4, 48); }
+  /** compra o terreno escolhido e começa a obra; depois larga a ferramenta */
+  private buy() {
+    const o = this.offers[this.pick], c = this.call; if (!o) return; const r = this.iv.build(this.offerType, o.x, o.y, o); if (!r.ok) return this.tell(r); const w = r.work!; this.vp.version++; this.sound.play('obra');
+    this.dropOffers(); if (!c) this.close(); this.visit(() => this.r3!.unitSpot(`w${w.id}`, this.mobile ? 8.5 : 13)); this.tool = 'inspect'; this.buildTools(); this.ribbon();
+    this.tell(r, 'Comprado', `A obra começou e abre ${this.at(w.ready)}. Custou ${money(r.cost)}, com o terreno.${this.played && !c && this.mandate.on ? ' A aprovação só muda no balanço de domingo.' : ''}`);
+  }
+  /** "amanhã, 6h45" ou "quinta, 6h45" */
+  at(t: number) { const d = Math.floor(t / 86400), m = Math.floor((t % 86400) / 60); return `${d === this.sim.engine.clock.day ? 'hoje' : d === this.sim.engine.clock.day + 1 ? 'amanhã' : WDL[d % 7]}, ${Math.floor(m / 60)}h${m % 60 ? String(m % 60).padStart(2, '0') : ''}`; }
+  /** uma obra do jogador abriu: a câmera vai lá, se ele não estiver ocupado com outra coisa */
+  private onReady(id: number, type: number) {
+    if (this.tut.on) return; const n = SERVICE_LABEL[type], told = this.news.some(([k]) => this.mandate.s.calls.some((c) => c.id === k && c.service === type)); this.sound.play('pronta');
+    queueMicrotask(() => {
+      const free = !this.panel || this.panel === 'pedido' || this.panel === 'chamados'; if (free) this.visit(() => this.r3!.unitSpot(`u${id}`, this.mobile ? 8.5 : 13)); if (told) return; // o aviso do pedido já conta
+      this.note({ title: `${n}: obra pronta`, text: type === 0 ? 'Os alunos chegam à meia-noite.' : `Na cidade toda, ${pct(this.sim.world.services.cityCoverage[type], 1)} dos moradores têm ${n.toLowerCase()} a pé.`, cls: 'ok', secs: 9, ...(free ? {} : { act: [`visitar:u${id}`, 'Ver a obra'] as [string, string] }) });
+    });
+  }
+  private stepHover() {
+    const m = this.mouse, el = $('dica'), s = this.state, w = this.sim.world; if (m && `${m}|${this.vp.version}|${this.tool}` !== this.hovered) { this.hovered = `${m}|${this.vp.version}|${this.tool}`; this.hover(m[0], m[1]); }
+    const l = m && this.tool === 'inspect' && !this.tut.on && !this.r3?.plain ? s.hoverLink : -1; el.style.display = l < 0 ? 'none' : ''; if (l < 0) return;
+    const e = w.graph.linkFwd[l]; patch(el, `<b>${esc(w.graph.name(l))}</b><span>${w.graph.closed[e] ? 'fechada' : `${num(w.traffic.vNow[e] * 3.6)} km/h agora, ${num(w.graph.eVf[e] * 3.6)} com a rua livre`}</span>`); el.style.transform = `translate(${Math.min(m![0] + 18, this.vp.w - el.offsetWidth - 12)}px,${Math.min(m![1] + 20, this.vp.h - 90)}px)`;
   }
   private junctionAt(x: number, y: number): number[] { const n = this.sim.world.graph.nearestJunction(x, y, Math.max(15, Math.min(200, 22 / this.vp.k))); return n < 0 ? [] : this.sim.world.traffic.nodes.nodesAt(n); }
 
@@ -364,18 +403,19 @@ export class UI implements PanelView {
   private onCall(id: number, status: Call['status'] | 'medido') {
     const m = this.mandate, k = this.sim.engine.clock, c = m.s.calls.find((c) => c.id === id); if (!c) return; const x = callText(this.sim.world, c), name = esc(c.kind === 'transito' ? `${x.title}, ${x.place[0].toLowerCase()}${x.place.slice(1)}` : `${x.title}: ${x.place}`);
     if (status === 'aberto') {
-      if (!m.rules.weeks || !m.on || this.tut.on) return; if (!k.paused) this.setSpeed(0);
+      if (!m.rules.weeks || !m.on || this.tut.on || this.until) return; if (!k.paused) this.setSpeed(0); // passando o tempo até uma hora marcada: o número de chamados no topo avisa
       queueMicrotask(() => { if (this.panel !== 'cruz' && this.panel !== 'pedido' && !this.tut.on) this.openPanel('chamados'); }); return;
     }
     if (status === 'medido') {
       if (!m.on || !m.acted(c)) return; // sem obra, não há o que contar
-      if (c.lesson) this.setSpeed(0);
+      if (c.lesson && !(this.until && this.until - k.t < 300)) this.setSpeed(0);
       if (c.kind === 'transito' && c.now <= c.goal) return this.note({ title: 'Uma manhã na meta', text: `${name}: espera de ${secs(c.now, c.goal)}. Falta mais uma manhã assim.`, cls: 'ok', secs: 8 });
       const [now, goal] = c.kind === 'onibus' ? [`${num(c.now)} embarques`, num(c.goal)] : [`espera de ${secs(c.now, c.goal)}`, secs(c.goal, c.goal)];
       return this.note({ title: 'Ainda não chegou lá', text: `${name}: ${now}. A meta é ${goal}. Mude mais alguma coisa e tente de novo.`, stay: true, act: [`chamado:${c.id}`, 'Voltar ao chamado'] });
     }
+    if (status === 'vencido') this.sound.play('vencido'); else this.sound.play('resolvido');
     if (status === 'vencido') return this.note({ title: 'Prazo vencido', text: `${name}. ${m.loss(c) ? `−${m.loss(c)} de aprovação.` : 'Este pedido não tira aprovação.'}`, secs: 7 });
-    if (m.rules.weeks) this.setSpeed(0); const [was, now] = figures(c); this.news.push([c.id, `${name}: ${was} → ${now}.`, m.gain(c)]); if (this.news.length === 1) queueMicrotask(() => this.report());
+    if (m.rules.weeks && !this.until) this.setSpeed(0); const [was, now] = figures(c); this.news.push([c.id, `${name}: ${was} → ${now}.`, m.gain(c)]); if (this.news.length === 1) queueMicrotask(() => this.report());
   }
   private news: [number, string, number][] = [];
   /** vários pedidos resolvidos na mesma hora viram um aviso só, que fica até o toque; se o painel do pedido está aberto, ele já conta */
@@ -384,9 +424,9 @@ export class UI implements PanelView {
     this.note({ title: L.length > 1 ? `${L.length} pedidos resolvidos` : 'Pedido resolvido', text: `${L.map((x) => x[1]).join('<br>')}<br><b>+${L.reduce((a, x) => a + x[2], 0)} de aprovação</b>`, cls: 'ok', stay: true, act: ['aba:chamados', 'Ver os pedidos'] });
   }
   private onWork(i: number) {
-    const k = this.mandate.s.works[i]; if (!k || this.mandate.s.calls.some((c) => c.nodes.some((n) => k.nodes.includes(n)))) return; // o pedido já contou o resultado; o placar fica em Obras
+    const k = this.mandate.s.works[i], harm = k ? this.mandate.harm(k) : 0; if (!k || !harm && this.mandate.s.calls.some((c) => c.nodes.some((n) => k.nodes.includes(n)))) return; // o pedido já contou o resultado; o placar fica em Obras
     const d = k.after - k.before;
-    this.note({ title: d < -0.5 ? 'A obra funcionou' : d > 0.5 ? 'A obra piorou' : 'A obra não mudou nada', text: `${esc(k.label)}. Espera no pico: ${sec(k.before)} → ${sec(k.after)}.${k.worst ? ` Quem perdeu: ${esc(k.worst.label)}, ${sec(k.worst.before)} → ${sec(k.worst.after)}.` : ''}`, cls: d > 0.5 ? '' : 'ok', secs: 9, act: ['aba:obras', 'Ver obras'] });
+    this.note({ title: d < -0.5 ? 'A obra funcionou' : d > 0.5 ? 'A obra piorou' : 'A obra não mudou nada', text: `${esc(k.label)}. Espera no pico: ${sec(k.before)} → ${sec(k.after)}.${k.worst ? ` Quem perdeu: ${esc(k.worst.label)}, ${sec(k.worst.before)} → ${sec(k.worst.after)}.` : ''}${harm ? ` <b>−${harm} de aprovação</b>` : ''}`, cls: d > 0.5 ? '' : 'ok', secs: 9, act: ['aba:obras', 'Ver obras'] });
   }
   /** virada de semana: pausa para o jogador escolher */
   private onWeek() { queueMicrotask(() => { if (!this.mandate.on) return; const c = this.sim.engine.clock; if (!c.paused) this.speedBack = c.speed; this.setSpeed(0); this.openPanel('chamados'); }); }
@@ -395,14 +435,14 @@ export class UI implements PanelView {
   // ---------------- painel ----------------
   /** chamado em foco no mapa */
   private get call() { return this.mandate.s.calls.find((c) => c.id === this.callId); }
-  private unfocus() { this.callId = -1; this.state.zone = null; this.state.line = -1; this.more = this.tip = false; }
+  private unfocus() { this.dropOffers(); this.callId = -1; this.state.zone = null; this.state.line = -1; this.more = this.tip = false; }
   openPanel(p: Panel) {
-    if (p !== 'pedido' && p !== 'cruz') this.unfocus();
+    if (p !== 'pedido' && p !== 'cruz' && p !== 'terreno') this.unfocus();
     const fresh = this.panel !== p, group = tabsOf(p) && tabsOf(this.panel) === tabsOf(p), el = $('painel'); this.panel = p; document.body.classList.remove('leque', 'camadas'); document.body.classList.add('painel');
     if (p !== 'cruz') this.state.selectedNodes = []; if (p !== 'via') this.state.selectedLink = -1; if (p !== 'predio' && this.building) { this.building = null; this.r3?.select(null); }
     if (!group || !fresh) { el.classList.remove('on'); void el.offsetWidth; } el.classList.add('on'); this.panels(); if (fresh) $('corpo').scrollTop = 0;
   }
-  close() { if (this.panel === 'pedido') { this.unfocus(); this.state.layer = 'trafego'; this.vp.version++; this.buildLayers(); } if (this.panel === 'cruz' || this.panel === 'via' || this.panel === 'predio') this.clearSel(); this.panel = null; $('painel').classList.remove('on'); document.body.classList.remove('painel'); this.buildDock(); }
+  close() { this.dropOffers(); if (this.panel === 'pedido') { this.unfocus(); this.state.layer = 'trafego'; this.vp.version++; this.buildLayers(); } if (this.panel === 'cruz' || this.panel === 'via' || this.panel === 'predio') this.clearSel(); this.panel = null; $('painel').classList.remove('on'); document.body.classList.remove('painel'); this.buildDock(); }
 
   /** a fonte variável estreita até caber: nome comprido não quebra nem é cortado */
   private fits = ''; private fitted: string[] = [];
@@ -417,18 +457,18 @@ export class UI implements PanelView {
 
   /** vai até o lugar do chamado com a ferramenta certa na mão */
   private goCall(c: Call) {
-    if (c.lesson === 'verde' && c.status === 'aberto' && !this.mandate.acted(c) && !this.tut.on) return this.tut.train(() => this.showCall(c)); this.showCall(c);
+    this.showCall(c);
   }
   private showCall(c: Call) {
     this.notes.length = 0; this.dismiss(); $('corpo').scrollTop = 0; /* o aviso era do pedido anterior, e cobre o mapa */ this.unfocus(); const m = this.mobile, s = this.state, live = c.status === 'aberto' && !this.mandate.acted(c), v = this.vp;
     this.setTool(c.kind === 'transito' ? 'signal' : live && c.kind !== 'onibus' ? (`service${c.service}` as Tool) : 'inspect'); this.callId = c.id; this.act(c.kind === 'cobertura' ? 'camada:cobertura' : 'camada:trafego');
-    if (c.kind === 'transito') { s.selectedNodes = this.sim.world.traffic.nodes.nodesAt(c.nodes[0]); this.openPanel('cruz'); return this.goTo(c.x, c.y, m ? 1.1 : 1.5, 42); }
+    if (c.kind === 'transito') { s.selectedNodes = this.sim.world.traffic.nodes.nodesAt(c.nodes[0]); this.openPanel('cruz'); return this.goTo(c.x, c.y, m ? 1.7 : 2.4, 42); }
     this.openPanel('pedido');
     if (c.kind === 'onibus') {
       const { stopX: X, stopY: Y } = this.sim.world.transit.lines[c.line!], x0 = Math.min(...X), x1 = Math.max(...X), y0 = Math.min(...Y), y1 = Math.max(...Y); s.line = c.line!;
       return this.goTo((x0 + x1) / 2, (y0 + y1) / 2, Math.max(0.04, Math.min((v.w * (m ? 0.8 : 0.5)) / (x1 - x0), (v.h * (m ? 0.3 : 0.65)) / (y1 - y0))), 20);
     }
-    if (c.kind === 'cobertura') s.zone = { x: c.x, y: c.y, r: RULES.covRadius };
+    if (c.kind === 'cobertura') s.zone = { x: c.x, y: c.y, r: RULES.covRadius }; if (live) this.lookFor(c.service, c.x, c.y, 600, s.zone);
     this.goTo(c.x, c.y, c.kind === 'escola' ? (m ? 0.35 : 0.7) : m ? 0.22 : 0.42, 32);
   }
 
@@ -464,10 +504,10 @@ export class UI implements PanelView {
 
   /** chamado a cada quadro */
   frame() {
-    this.stepVisit(); this.stepGlide();
-    this.advance(); this.focusSides(); const r = this.r3, v = this.vp;
+    this.stepVisit(); this.stepGlide(); this.stepSearch(); this.stepHover();
+    this.advance(); this.focusSides(); this.stepPreview(); const r = this.r3, v = this.vp;
     if (r) { r.frame(this.state, this.sim.engine.lead); this.labels.draw(`${v.version}|${r.tilt.toFixed(2)}|${r.bearing}`, v.k, v.cx, v.cy, r.project, () => this.covered(), this.mobile ? 16 : 40); }
-    this.pins(); if (this.tut.on) this.tut.frame();
+    this.pins(); if (this.tut.on) this.tut.frame(); const cl = this.sim.engine.clock; this.sound.ambience(Math.max(0, Math.min(1, Math.log2(v.k / 0.08) / 6)), Math.min(1, (this.sim.world.traffic.carsMoving * this.sim.world.agents.scale) / 16000), cl.paused);
     const now = performance.now(); if (now - this.lastPanel > 250) { this.lastPanel = now; this.panels(); }
   }
   private sidesKey = '';
@@ -476,25 +516,39 @@ export class UI implements PanelView {
     const ns = this.panel === 'cruz' ? this.state.selectedNodes : [], key = ns.join(); if (key === this.sidesKey) return; this.sidesKey = key;
     this.sides = ns.length ? sidesOf(this.sim.world, ns) : []; this.state.sides = ns.length ? [this.sides[0]?.links ?? [], this.sides[1]?.links ?? []] : null;
   }
+  /** com o jogo parado e um cruzamento aberto, o mapa mostra o pior momento do último pico com o controle de agora; com o tempo andando, os carros da cidade */
+  private preview: JunctionPreview | null = null; private previewT = 0;
+  private stepPreview() {
+    const r = this.r3, ns = this.sides.length && this.sim.engine.clock.paused && !document.hidden ? this.state.selectedNodes : [], now = performance.now(), dt = Math.min(0.1, (now - this.previewT) / 1000); this.previewT = now; if (!r) return;
+    const c = this.preview; if (!ns.length || r.plain) { if (r.preview) { r.preview = null; r.refresh(); } if (!ns.length) this.preview = null; return; }
+    if (!c || c.nodes.join() !== ns.join()) { const s = this.mandate.peaks.worst(ns); this.preview = s ? new JunctionPreview(this.sim.world, [...ns], this.sides.flatMap((z) => z.edges), s) : null; } else c.advance(dt * PREVIEW_X);
+    if (r.preview !== this.preview) { r.preview = this.preview; r.refresh(); }
+  }
   /** celular com um pedido aberto: some o que não serve ao pedido, para sobrar mapa */
   private focus() { document.body.classList.toggle('foco', this.mobile && this.callId >= 0 && (this.panel === 'cruz' || this.panel === 'pedido') && !this.tut.on); }
   /** textos das etiquetas: montar a cada quadro pesava no celular */
   private pinTexts = new Map<Call, { t: CallText; at: number }>();
   private pinText(c: Call) { const now = performance.now(); let o = this.pinTexts.get(c); if (!o || now - o.at > 500) { if (this.pinTexts.size > 40) this.pinTexts.clear(); this.pinTexts.set(c, (o = { t: callText(this.sim.world, c), at: now })); } return o.t; }
+  /** fila de cada via na prévia, contada no máximo 2 vezes por segundo para dar tempo de ler */
+  private queues: { at: number; n: number[] } = { at: 0, n: [] };
+  private queueText(k: number) { const now = performance.now(), q = this.queues; if (now - q.at > 500 || q.n.length !== this.sides.length) this.queues = { at: now, n: this.sides.map((z) => this.preview!.queue(z.edges)) }; const n = this.queues.n[k]; return n ? `fila de ${n}` : 'sem fila'; }
   /** chamados abertos e, no lugar em foco, as placas com os nomes */
   private pins() {
     this.focus();
-    const el = $('pins'), w = this.sim.world, zoom = this.sides.length > 0 || this.callId >= 0, z = this.state.zone, c = this.call, P: { x: number; y: number; h: string; stick?: boolean }[] = [];
-    if (this.played) for (const c of this.mandate.open) { const t = this.pinText(c); if (zoom && c.id === this.callId && c.kind === 'transito' && this.mandate.acted(c)) continue; /* obra feita: o losango taparia o semáforo */ const here = zoom && c.id === this.callId && this.tool.startsWith('service'); // no pedido aberto, tocar no losango constrói ali; os outros só marcam o lugar
-      P.push({ x: c.x, y: c.y, h: zoom && !here ? '<span class="losango"><i></i></span>' : `<button class="${zoom ? 'losango' : 'peca t'}" data-act="${here ? 'aqui' : 'chamado'}:${c.id}" aria-label="${here ? 'Construir aqui' : `Chamado: ${esc(`${t.title}, ${t.place}`)}`}">${zoom ? '<i></i>' : esc(t.pin)}</button>` }); }
-    this.sides.forEach((s, k) => P.push({ x: s.x, y: s.y, stick: true, h: `<span class="placa l${k}"><i>${k ? 'B' : 'A'}</i>${esc(s.name)}</span>` }));
+    const el = $('pins'), w = this.sim.world, zoom = this.sides.length > 0 || this.callId >= 0, z = this.state.zone, c = this.call, P: { x: number; y: number; h: string; stick?: boolean; /** ao lado do ponto, para não tapar a fila */ beside?: boolean; top?: boolean }[] = [];
+    if (this.played) for (const c of this.mandate.open) { const t = this.pinText(c); if (zoom && c.id === this.callId && c.kind === 'transito' && (this.preview || this.mandate.acted(c))) continue; /* obra feita: o losango taparia o semáforo */ if (c.id === this.callId && this.offers.length) continue; // no pedido aberto, quem se toca são os terrenos
+      P.push({ x: c.x, y: c.y, h: zoom ? '<span class="losango"><i></i></span>' : `<button class="peca t" data-act="chamado:${c.id}" aria-label="Chamado: ${esc(`${t.title}, ${t.place}`)}">${esc(t.pin)}</button>` }); }
+    this.offers.forEach((o, i) => P.push({ x: o.x, y: o.y, h: `<button class="peca t preco${i === this.pick ? ' on' : ''}" data-act="terreno:${i}" aria-label="Terreno ${i + 1}: ${esc(o.tag)}, ${money(o.land)}"><i>${i + 1}</i>${money(o.land)}</button>` }));
+    this.sides.forEach((s, k) => P.push({ x: s.x, y: s.y, stick: true, beside: !!this.preview, h: `<span class="placa l${k}"><i>${k ? 'B' : 'A'}</i>${esc(s.name)}${this.preview ? `<em>${this.queueText(k)}</em>` : ''}</span>` }));
+    if (this.preview) P.push({ x: 0, y: 0, top: true, h: '<span class="placa area pico">Prévia: pior momento do pico da manhã</span>' });
     const l = this.tut.named >= 0 ? this.tut.named : this.sides.length ? -1 : this.state.selectedLink; // rua citada ou escolhida: o nome no mapa pode não caber no trecho, a placa sempre aparece
     if (l >= 0) { const g = w.graph, e = g.linkFwd[l], m: [number, number] = [0, 0]; g.pointAt(e, g.eLen[e] / 2, m); P.push({ x: m[0], y: m[1], stick: true, h: `<span class="placa area ${this.tut.named >= 0 ? 'alta' : 'via'}">${esc(g.name(l))}</span>` }); }
     if (z && c) P.push({ x: z.x, y: z.y + z.r, stick: true, h: `<span class="placa area">${esc(this.pinText(c).place)}</span>` });
     patch(el, P.map((p) => p.h).join('')); const box = this.panel ? $('painel') : null, right = box && !this.mobile ? box.offsetLeft : this.vp.w, bottom = box && this.mobile ? box.offsetTop : this.vp.h - 100, left = this.mobile ? 0 : 230;
     P.forEach((p, i) => {
       const q = this.screenAt(p.x, p.y), b = el.children[i] as HTMLElement; let off = !q || q[0] < -80 || q[1] < 0 || q[0] > this.vp.w + 80 || q[1] > this.vp.h, [x, y] = q ?? [0, 0];
-      if (p.stick && q) { const hw = b.offsetWidth / 2 + 8; off = false; x = Math.max(left + hw, Math.min(right - hw, x)); y = Math.max(this.mobile ? 124 : 100, Math.min(bottom - 24, y)); } // a placa não sai da parte visível do mapa
+      if (p.top) { off = false; x = (left + right) / 2; y = this.mobile ? (document.body.classList.contains('foco') ? 74 : 136) : 100; }
+      if (p.stick && q) { const hw = b.offsetWidth / 2 + 8; off = false; if (p.beside) x += (hw + 22) * (x > (left + right) / 2 + 20 ? 1 : -1); x = Math.max(left + hw, Math.min(right - hw, x)); y = Math.max(this.mobile ? 124 : 100, Math.min(bottom - 24, y)); } // a placa não sai da parte visível do mapa
       b.style.visibility = off ? 'hidden' : ''; if (!off) b.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`;
     });
   }
@@ -506,7 +560,7 @@ export class UI implements PanelView {
     const n = waiting(this).length, first = this.played ? `<button class="peca" id="bman" data-act="${g === 'mandato' ? 'fechar' : 'aba:chamados'}" aria-expanded="${g === 'mandato'}"><span><small>Aprovação</small><span class="ap"><b class="t n">${num(s.approval)}%</b>${n ? `<i>${n} ${n > 1 ? 'chamados' : 'chamado'}</i>` : ''}</span></span></button>` : `<button class="peca pop" data-act="aba:servicos"><span><small>População</small><b class="t n">${num(w.agents.population)}</b></span></button>`;
     patch($('dir'), `${first}<button class="peca" data-act="aba:contas"><span><small>Caixa</small><b class="t n">${money(w.econ.budget.balance)}</b></span></button><button class="peca" id="bcid" data-act="${g === 'cidade' ? 'fechar' : 'aba:transito'}" aria-expanded="${g === 'cidade'}"><span class="t rot">Cidade</span></button><button class="peca" id="bmenu" data-act="${this.panel === 'menu' ? 'fechar' : 'aba:menu'}" aria-expanded="${this.panel === 'menu'}" aria-label="Menu"><span class="t rot">Menu</span><svg class="larg2" width="22" height="18" viewBox="0 0 22 18" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M4 3h17M2.500 9h17M1 15h17"/></svg></button>`);
     this.peak(); this.buildDock(); this.buildTools();
-    if ((this.panel === 'via' && this.state.selectedLink < 0) || (this.panel === 'cruz' && !this.state.selectedNodes.length) || (this.panel === 'predio' && !this.building)) return this.close();
+    if ((this.panel === 'via' && this.state.selectedLink < 0) || (this.panel === 'cruz' && !this.state.selectedNodes.length) || (this.panel === 'predio' && !this.building) || (this.panel === 'terreno' && !this.search && !this.offers.length)) return this.close();
     if (this.panel) { const [a, b, pe = ''] = panelBody(this); patch($('cab'), a); patch($('corpo'), b); patch($('pe'), pe); this.fit(); }
   }
 

@@ -37,7 +37,7 @@ export const SCENARIOS: Scenario[] = [
   { id: 'colombo', name: 'Destravar a Colombo', text: '14 dias só com chamados de trânsito, a começar pela Avenida Colombo.', days: 14, calls: ['t', 't', 't'], street: 'Colombo' },
   { id: 'onibus', name: 'Só ônibus', text: '14 dias sem mexer em faixa, velocidade ou semáforo. A meta é levar mais gente de ônibus.', days: 14, calls: ['s', 's'], busShare: 0.12,
     blocked: { lanes: 'Neste cenário não se mexe em faixas.', speed: 'Neste cenário não se mexe em velocidade.', signal: 'Neste cenário não se mexe em semáforos.' } },
-  { id: 'curto', name: 'Orçamento curto', text: 'O mandato completo, com um terço do caixa e menos repasse.', days: 28, balance: 10_000_000, transfer: 5700, calls: ['t', 's', '?'] },
+  { id: 'curto', name: 'Orçamento curto', text: 'O mandato completo com dois terços do caixa. Não dá para fazer tudo: escolha e guarde uma reserva.', days: 28, start: 55, balance: 20_000_000, calls: ['t', 's', '?'] },
   { id: 'livre', name: 'Livre', text: 'Sem chamados, sem eleição. A cidade é sua.', days: 0, calls: [] },
 ];
 export const scenario = (id?: string) => SCENARIOS.find((s) => s.id === id) ?? SCENARIOS[SCENARIOS.length - 1];

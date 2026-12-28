@@ -2,6 +2,7 @@ import type { Simulation } from '../sim/create.ts';
 import { AgentSystem } from '../agentes/agent-system.ts';
 import type { SimConfig } from '../sim/world.ts';
 import type { MandateState } from '../mandato/mandate-system.ts';
+import type { Project, Site } from '../servicos/services-system.ts';
 import { Interventions } from '../sim/interventions.ts';
 import { DEFAULT_HEADWAY } from '../transporte-publico/transit-system.ts';
 
@@ -21,7 +22,9 @@ export interface SaveFile {
     /** trechos com faixa de ônibus */
     busLanes?: number[];
     busLines: { ref: string; name: string; stops: [number, number][]; headway: number }[];
-    facilities: { type: number; x: number; y: number }[];
+    facilities: { type: number; x: number; y: number; site?: Site }[];
+    /** obras em andamento */
+    works?: Project[];
     /** linhas do OSM alteradas: [id, intervalo no pico, ativa] */
     lineEdits?: [number, number, number][];
   };
@@ -48,7 +51,7 @@ export function serialize(sim: Simulation, baseline: { residents: Float32Array; 
   N.members.forEach((M, s) => { if (N.manual[s]) greens.push([M[0], N.mainGreen(s)]); });
   const f = world.city.facilities;
   const facilities = [];
-  for (let i = baseFacilities; i < f.x.length; i++) facilities.push({ type: f.type[i], x: f.x[i], y: f.y[i] });
+  for (let i = baseFacilities; i < f.x.length; i++) facilities.push({ type: f.type[i], x: f.x[i], y: f.y[i], site: world.services.sites.get(i) });
   const lineEdits: [number, number, number][] = []; world.transit.lines.slice(0, baseLines).forEach((l) => { if (l.headwayPeak !== DEFAULT_HEADWAY || !l.active) lineEdits.push([l.id, l.headwayPeak, l.active ? 1 : 0]); });
   const busLines = world.transit.lines.slice(baseLines).filter((l) => l.custom && !l.back && l.active).map((l) => ({ ref: l.ref, name: l.name, stops: l.stopX.map((x, i) => [x, l.stopY[i]] as [number, number]), headway: l.headwayPeak }));
   const placesDelta: [number, number, number][] = [];
@@ -58,7 +61,7 @@ export function serialize(sim: Simulation, baseline: { residents: Float32Array; 
   for (const k of AgentSystem.SAVED) agents[k] = Array.from((A as any)[k].subarray(0, A.n));
   return {
     version: 1, savedAt: new Date().toISOString(), config: world.config, clockT: engine.clock.t, rngState: engine.rng.state,
-    interventions: { closed, speeds, lanes, busLanes, signals, greens, busLines, facilities, lineEdits }, placesDelta, agents,
+    interventions: { closed, speeds, lanes, busLanes, signals, greens, busLines, facilities, works: world.services.projects, lineEdits }, placesDelta, agents,
     econ: { budget: { ...world.econ.budget }, growth: { ...world.econ.growth }, demand: { ...world.econ.demand } }, stats: { ...A.stats }, mandate: world.mandate.serialize(),
   };
 }
@@ -71,7 +74,8 @@ export function restore(sim: Simulation, save: SaveFile) {
   for (const [p, r, d] of save.placesDelta) { P.residents[p] = r; P.dwell[p] = d; }
   engine.clock.t = save.clockT; engine.rng.state = save.rngState;
   engine.resync();
-  for (const f of save.interventions.facilities) iv.addFacility(f.type, f.x, f.y); // antes dos agentes: há alunos matriculados nelas
+  for (const f of save.interventions.facilities) iv.addFacility(f.type, f.x, f.y, f.site); // antes dos agentes: há alunos matriculados nelas
+  world.services.restoreWorks(save.interventions.works ?? []);
   world.agents.restoreArrays(save.agents.n, save.agents);
   world.agents.planDay(engine.clock.weekday, engine.clock.minuteOfDay);
   for (const l of save.interventions.busLines) iv.addBusLine(l.stops, l.headway);

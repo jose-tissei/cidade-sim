@@ -1,4 +1,6 @@
 import type { World } from '../sim/world.ts';
+import { upstream } from '../trafego/previa.ts';
+import type { Site } from '../servicos/services-system.ts';
 
 export type LayerId = 'trafego' | 'populacao' | 'cobertura' | 'atratividade';
 /** o que a interface pede para o mapa mostrar */
@@ -10,6 +12,10 @@ export interface RenderState {
   /** pontos da linha de ônibus em criação */
   draftStops: [number, number][];
   ghost: { x: number; y: number; type: number } | null;
+  /** terrenos à venda; `on` = o escolhido */
+  plots: { site: Site; on: boolean }[];
+  /** avanço mostrado nas obras (0 a 1) quando o tutorial acelera uma; −1 = o avanço real */
+  rush: number;
   /** trechos das duas vias do cruzamento em foco: A (principal) e B (transversal) */
   sides: [number[], number[]] | null;
   /** área pedida por um chamado de serviço */
@@ -52,11 +58,7 @@ export function sidesOf(w: World, nodes: number[]): Side[] {
     let names = [...new Set(L.filter((e) => g.data.nameIdx[g.eLink[e]] >= 0).map((e) => g.name(g.eLink[e])))]; if (k && names.some((n) => !first.has(n))) names = names.filter((n) => !first.has(n));
     const links = new Set<number>(); let x = 0, y = 0;
     L.forEach((e, i) => { // recua 180 m pela mesma via
-      let c = e, d = 0; for (let q = 0; q < 12 && d < 180; q++) {
-        links.add(g.eLink[c]); const p: [number, number] = [0, 0]; if (!i && d < 80) { g.pointAt(c, Math.max(0, g.eLen[c] - (80 - d)), p); x = p[0]; y = p[1]; } d += g.eLen[c];
-        const from = g.eFrom[c], h = head(c); let best = -1, bs = 0.35; for (const l of g.linksAt(from)) for (const f of [g.linkFwd[l], g.linkBwd[l]]) if (f >= 0 && g.eTo[f] === from && l !== g.eLink[c]) { const v = Math.cos(head(f) - h) + (g.data.nameIdx[l] === g.data.nameIdx[g.eLink[c]] ? 0.3 : -0.5); if (v > bs) { bs = v; best = f; } }
-        if (best < 0) break; c = best;
-      }
+      let d = 0; for (const c of upstream(w, e, 180)) { links.add(g.eLink[c]); const p: [number, number] = [0, 0]; if (!i && d < 80) { g.pointAt(c, Math.max(0, g.eLen[c] - (80 - d)), p); x = p[0]; y = p[1]; } d += g.eLen[c]; }
     });
     return { edges: L, name: names[0] ?? 'Via sem nome', also: names.slice(1), links: [...links], x, y };
   });

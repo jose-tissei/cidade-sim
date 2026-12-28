@@ -44,9 +44,11 @@ export interface MandateState {
   ride: { mark: number; day: number };
 }
 
-export const RULES = { start: 50, gain: 36, loss: 48, solveCash: 1_500_000, workdays: 5, cut: 0.8, win: 60, star: 75, lose: 25, redDays: 7, covGoal: 0.7, covRadius: 700, rideGoal: 1.5,
+export const RULES = { start: 50, gain: 36, loss: 48, workdays: 5, cut: 0.8, win: 60, star: 75, lose: 25, redDays: 7, covGoal: 0.7, covRadius: 700, rideGoal: 1.5,
   /** partida guiada: pontos por lição e por chamado da segunda etapa. 40 + 7×3 = 61; resolver 2 dos 3 últimos reelege, resolver 1 não */
   lesson: 3, vote: 10,
+  /** obra que piora um cruzamento vizinho tira pontos, fora da partida guiada */
+  harm: 2,
   /** lições: verde mínimo da via A (s) e intervalo do ônibus (min) que o texto pede */
   green: 30, headway: 12 };
 /** linha da lição de ônibus */
@@ -88,14 +90,19 @@ export class MandateSystem implements System<World> {
   /** pontos que este chamado dá, e quantos tira se vencer: lição nunca tira */
   gain(c: Call) { return !this.rules.weeks ? this.solve : c.lesson ? RULES.lesson : RULES.vote; }
   loss(c: Call) { return !this.rules.weeks ? this.expire : c.lesson ? 0 : RULES.vote; }
+  /** pontos que a obra tirou por piorar um vizinho */
+  harm(k: Work) { return k.worst && this.rules.days && !this.rules.weeks ? RULES.harm : 0; }
   /** o jogador já fez o que o chamado pede; falta o tempo passar e medir */
   acted(c: Call): boolean {
     const N = this.w.traffic.nodes, F = this.w.city.facilities;
     if (c.kind === 'transito') { const s = N.at[c.nodes[0]]; return this.s.works.some((k) => k.day >= c.opened && k.nodes.some((n) => c.nodes.includes(n))) && !(c.lesson === 'verde' && s >= 0 && N.manual[s] && N.mainGreen(s) < RULES.green); }
     if (c.kind === 'onibus') return this.w.transit.lines[c.line!].headwayPeak <= RULES.headway;
+    if (this.work(c)) return true;
     if (c.kind === 'escola') for (let f = 0; f < F.x.length; f++) if (F.source[f] === 'player' && F.type[f] === 0 && Math.hypot(F.x[f] - c.x, F.y[f] - c.y) < 1500) return true;
     return false;
   }
+  /** unidade em construção que atende a este chamado */
+  work(c: Call) { return c.kind === 'cobertura' || c.kind === 'escola' ? this.w.services.projects.find((p) => p.type === c.service && Math.hypot(p.x - c.x, p.y - c.y) < (c.kind === 'escola' ? 1500 : RULES.covRadius + 100)) : undefined; }
   /** a obra foi medida e não bastou: sem mexer de novo, o pedido vence */
   short(c: Call): boolean { const k = this.s.works.filter((k) => k.day >= c.opened && k.nodes.some((n) => c.nodes.includes(n))).at(-1); return c.status === 'aberto' && c.kind === 'transito' && !!k?.seen.length && c.now > c.goal; }
   /** nada aberto nem por vir: o jogador pode ir direto para a eleição */
@@ -135,7 +142,7 @@ export class MandateSystem implements System<World> {
       k.seen.push(this.peaks.wait(k.nodes)); for (const n of k.near) n.sum += this.peaks.wait(n.nodes);
       if (k.seen.length < 2) continue;
       k.after = mean(k.seen); k.done = true; const L = k.near.map((n) => ({ label: n.label, before: n.before, after: n.sum / k.seen.length })).sort((a, b) => b.after - b.before - (a.after - a.before))[0];
-      k.worst = L && L.after - L.before > 4 ? L : null; ctx.bus.emit('work:result', { index: s.works.indexOf(k) });
+      k.worst = L && L.after - L.before > 4 ? L : null; if (this.on) s.approval = clamp(s.approval - this.harm(k), 0, 100); ctx.bus.emit('work:result', { index: s.works.indexOf(k) });
     }
   }
   private addWork(label: string, cost: number, nodes: number[]) {
@@ -235,7 +242,7 @@ export class MandateSystem implements System<World> {
   }
   private resolve(c: Call, ctx: SimContext<World>) {
     c.status = 'resolvido'; if (!this.on) return;
-    this.s.approval = clamp(this.s.approval + this.gain(c), 0, 100); this.w.econ.spend(-RULES.solveCash); ctx.bus.emit('mandate:call', { id: c.id, status: c.status }); this.flow(ctx);
+    this.s.approval = clamp(this.s.approval + this.gain(c), 0, 100); ctx.bus.emit('mandate:call', { id: c.id, status: c.status }); this.flow(ctx);
   }
 
   // ---------------- calendário ----------------

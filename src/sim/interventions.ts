@@ -1,7 +1,7 @@
 import type { Engine } from '../core/engine.ts';
 import type { World } from './world.ts';
 import { FISCAL, speedCap } from '../economia/params.ts';
-import { SERVICE_LABEL } from '../servicos/services-system.ts';
+import { SERVICE_LABEL, type Project, type Site } from '../servicos/services-system.ts';
 
 /** resultado de uma ação: feita, ou recusada com o motivo (texto para o jogador) */
 export type Result = { ok: true; cost: number } | { ok: false; why: string };
@@ -152,11 +152,20 @@ export class Interventions {
   }
 
   // ---------------- serviços ----------------
-  addFacility(type: number, x: number, y: number): Result & { id?: number; before?: number; after?: number } {
+  /** compra o terreno e começa a obra; a unidade abre depois de alguns dias. Sem `plot`, um terreno vazio de preço médio. */
+  build(type: number, x: number, y: number, plot?: { site: Site; land: number }): Result & { work?: Project } {
+    const w = this.w, land = plot?.land ?? w.econ.lotCost(type, x, y), cost = FISCAL.facilityBuild[type] + land; if (this.blocked.service) return no(this.blocked.service);
+    const c = this.cant(cost); if (c) return no(c);
+    const work = w.services.startWork(type, x, y, FISCAL.facilityDays[type], this.engine.ctx, plot?.site); this.pay(cost);
+    const label = `${SERVICE_LABEL[type]}: terreno de ${mi(land)}, obra de ${mi(FISCAL.facilityBuild[type])}`; this.mark(label, [], cost);
+    return { ...this.did(label, cost, () => w.services.cancelWork(work)), work };
+  }
+  /** unidade pronta na hora, sem terreno (carregar jogo, testes) */
+  addFacility(type: number, x: number, y: number, site?: Site): Result & { id?: number; before?: number; after?: number } {
     const w = this.w, cost = FISCAL.facilityBuild[type] ?? 0; if (this.blocked.service) return no(this.blocked.service);
     const c = this.cant(cost); if (c) return no(c);
     const before = w.services.cityCoverage[type];
-    const id = w.services.addFacility(type, x, y, this.engine.ctx);
+    const id = w.services.addFacility(type, x, y, this.engine.ctx, site);
     this.pay(cost);
     const after = w.services.cityCoverage[type], pc = (v: number) => (v * 100).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%';
     const label = `${SERVICE_LABEL[type]}: cobertura ${pc(before)} → ${pc(after)}`; this.mark(label, [], cost);

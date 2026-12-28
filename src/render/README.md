@@ -10,10 +10,13 @@ O mapa em si está em `render3d`. A interface diz o que destacar por `RenderStat
 | `state.ts` | o que o mapa deve destacar; `sidesOf` separa as duas vias de um cruzamento |
 | `labels.ts` | nomes das ruas, num canvas por cima do mapa |
 | `call-text.ts` | textos dos chamados e das lições: sempre dizem a rua |
-| `tutorial.ts` | tutorial de 6 passos e o treino do semáforo (miniatura, fora da simulação); aparece uma vez, e o Menu repete |
+| `tutorial.ts` | tutorial de 6 passos; aparece uma vez, e o Menu repete |
+| `som.ts` | trânsito ao fundo e avisos curtos, sintetizados na hora; o Menu desliga |
 | `result-card.ts` | cartão PNG do resultado |
 | `ui.css` | todo o visual |
 
 `patch(el, html)` atualiza o que mudou e **mantém os nós**: foco e toque não se perdem quando o painel se atualiza 4 vezes por segundo. Todo botão usa `data-act="ação:argumento"`, tratado em `UI.act`. Texto vindo dos dados passa por `esc()`.
 Teclas: 1 a 7 ferramentas, Espaço pausa, Esc fecha. Parâmetros de URL: `?cenario=livre`, `?scale=10`.
 Depuração: `window.__sim` (engine+world) e `window.__ui`.
+
+**Prévia do cruzamento.** Com o jogo parado e um cruzamento aberto, o mapa mostra o pior momento do último pico com o controle de agora (`trafego/previa.ts`), 6× mais depressa; “fila de N” é a maior fila do último ciclo. Com o tempo andando, voltam os carros da cidade.

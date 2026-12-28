@@ -19,3 +19,5 @@
 
 **Faixa de ônibus** (`setBusLane`): os carros perdem uma faixa (saturação e lotação); o ônibus não entra na fila nem ocupa lugar nela, só espera o verde, a brecha ou espaço adiante.
 **Conversões:** proibir conversão ainda não existe. No modelo quem vira à esquerda não atrapalha ninguém; sem esse conflito, proibir só alongaria caminhos.
+
+**Prévia (`previa.ts`).** Microssimulação de um cruzamento só, para a tela: carros chegam no ritmo do pior momento do último pico (`mandato/peak-stats.ts`, um retrato a cada 10 min) e obedecem ao sinal, às faixas e à preferência de agora. Não altera a cidade nem o resultado medido às 9h, e a fila dela **não é** previsão exata: não vê o que acontece nos cruzamentos vizinhos nem as rotas que mudam depois da obra. Via sem semáforo com espera acima de 40 s libera, por faixa, o que liberou no pico medido.

@@ -3,3 +3,5 @@
 **Eventos:** escuta `facility:added`; emite `services:updated`. `addFacility` (ação do jogador) também cria um lugar com empregos.
 **Escolas** têm vagas estimadas (o OSM não informa). Escola construída pelo jogador recebe, na virada do dia, alunos excedentes de escolas a até 3 km (`agentes`).
 **Estender:** custo de manutenção por unidade; lotação de saúde.
+
+**Construir** (`Interventions.build`): o jogador compra um terreno e a obra leva dias (`FISCAL.facilityDays`). Enquanto isso ela é um `Project` em `projects`; pronta, vira unidade e emite `facility:ready`. O terreno (`Site`) fica em `sites` e vai para o jogo salvo.
