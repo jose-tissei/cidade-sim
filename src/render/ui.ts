@@ -1,6 +1,6 @@
 import type { Simulation } from '../sim/create.ts';
 import { Interventions, type Result } from '../sim/interventions.ts';
-import { sidesOf, type LayerId, type RenderState, type Side } from './state.ts';
+import { COVER, sidesOf, type LayerId, type RenderState, type Side } from './state.ts';
 import { StreetLabels } from './labels.ts';
 import { callText, figures, secs } from './call-text.ts';
 import { Tutorial, tutorialSeen } from './tutorial.ts';
@@ -79,6 +79,7 @@ export class UI implements PanelView {
     $('vel').innerHTML = SPEEDS.map((s) => `<button class="peca n" data-act="vel:${s}" aria-label="${s ? `Velocidade ${s} vezes` : 'Pausar'}">${s ? s + '×' : PAUSE}</button>`).join('');
     $('vista').innerHTML = ([['rotL', 'Girar à esquerda'], ['rotR', 'Girar à direita'], ['tiltD', 'Ver de cima, ou voltar'], ['city', 'Ver a cidade toda']] as [Icon, string][]).map(([k, t]) => `<button class="peca${k.startsWith('rot') ? ' g3' : ''}" data-act="gira:${k}" title="${t}" aria-label="${t}">${icon(k)}</button>`).join('');
     this.buildLayers();
+    document.addEventListener('click', (e) => { if (this.tut.on && !this.tut.allows(e)) { e.stopPropagation(); e.preventDefault(); this.tut.act('fora'); } }, true);
     document.addEventListener('click', (e) => { const z = (e.target as Element).closest?.<HTMLElement>('[data-tut]'); if (z) return this.tut.act(z.dataset.tut!); const b = (e.target as Element).closest?.<HTMLElement>('[data-act]'); if (b && !(b as HTMLButtonElement).disabled && b.tagName !== 'INPUT' && b.tagName !== 'SELECT') this.act(b.dataset.act!); });
     document.addEventListener('change', (e) => { const t = e.target as HTMLInputElement; if (t.dataset?.act) this.act(t.dataset.act, t.type === 'checkbox' ? String(t.checked) : t.value); });
     $<HTMLInputElement>('file').onchange = (e) => { const i = e.target as HTMLInputElement, f = i.files?.[0]; if (f) this.onLoad(f); i.value = ''; };
@@ -160,11 +161,19 @@ export class UI implements PanelView {
     const pinchState = () => { const [a, b] = [...pts.values()]; return { a: Math.atan2(b.y - a.y, b.x - a.x), d: Math.hypot(a.x - b.x, a.y - b.y) || 1, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 }; };
     c.addEventListener('wheel', (e) => { e.preventDefault(); this.glide = null; const r = c.getBoundingClientRect(); this.zoomAt(e.clientX - r.left, e.clientY - r.top, e.deltaY < 0 ? 1.2 : 1 / 1.2); }, { passive: false });
     c.addEventListener('contextmenu', (e) => e.preventDefault());
-    c.addEventListener('pointerdown', (e) => {
-      c.setPointerCapture(e.pointerId); pts.set(e.pointerId, rel(e)); rot = e.button === 2 || e.ctrlKey || e.shiftKey; this.glide = null;
+    // iPhone: sem isto, afastar com dois dedos abre a visão de abas do Safari (ele ignora touch-action e user-scalable)
+    const no = (e: Event) => { if (e.cancelable) e.preventDefault(); }, hold = { passive: false } as const;
+    for (const g of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(g, no, hold);
+    for (const t of ['touchstart', 'touchmove'] as const) { c.addEventListener(t, no, hold); document.addEventListener(t, (e) => { if (e.touches.length > 1) no(e); }, hold); }
+    // o gesto pode começar numa etiqueta do mapa: parado, é toque nela; se mexer ou vier outro dedo, é do mapa
+    const pins = $('pins'); let dragged = 0; const grab = () => { for (const id of pts.keys()) try { c.setPointerCapture(id); } catch { /* dedo já saiu */ } dragged = performance.now(); };
+    pins.addEventListener('click', (e) => { if (performance.now() - dragged < 400) { e.stopPropagation(); e.preventDefault(); } }, true);
+    let onPin = false; const both = <K extends 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel'>(k: K, f: (e: PointerEvent) => void) => { c.addEventListener(k, f); pins.addEventListener(k, f); };
+    both('pointerdown', (e) => {
+      if (e.isPrimary) { pts.clear(); pinch = null; } const pin = e.currentTarget === pins; onPin = pin || (onPin && pts.size > 0); if (!pin) c.setPointerCapture(e.pointerId); pts.set(e.pointerId, rel(e)); if (pts.size > 1) grab(); rot = e.button === 2 || e.ctrlKey || e.shiftKey; this.glide = null;
       if (pts.size === 1) tap = { ...rel(e), moved: false }; else { tap = null; pinch = pinchState(); }
     });
-    c.addEventListener('pointermove', (e) => {
+    both('pointermove', (e) => {
       const p = rel(e);
       if (!pts.has(e.pointerId)) { if (e.pointerType === 'mouse') this.hover(p.x, p.y); return; }
       const prev = pts.get(e.pointerId)!; pts.set(e.pointerId, p);
@@ -177,16 +186,17 @@ export class UI implements PanelView {
         this.zoomAt(n.cx, n.cy, n.d / pinch.d); pinch = n; return;
       }
       if (tap) {
-        if (Math.abs(p.x - tap.x) + Math.abs(p.y - tap.y) > (e.pointerType === 'mouse' ? 3 : 10)) tap.moved = true;
+        if (Math.abs(p.x - tap.x) + Math.abs(p.y - tap.y) > (e.pointerType === 'mouse' ? 3 : 10)) { if (!tap.moved && onPin) grab(); tap.moved = true; }
         if (tap.moved) { if (rot) this.r3?.rotate((p.x - prev.x) * 0.35, (prev.y - p.y) * 0.3); else this.r3?.pan(prev.x, prev.y, p.x, p.y); }
       }
     });
     const end = (e: PointerEvent) => {
       const t = tap; pts.delete(e.pointerId); if (pts.size < 2) pinch = null;
-      if (e.type === 'pointerup' && t && !t.moved && pts.size === 0 && !rot) { tap = null; this.click(t.x, t.y); }
+      if (e.type === 'pointerup' && t && !t.moved && pts.size === 0 && !rot) { tap = null; if (onPin) { /* o clique da etiqueta cuida disso */ } else if (this.tut.on) this.tut.act('fora'); else this.click(t.x, t.y); }
+      if (onPin && t?.moved) dragged = performance.now();
       if (pts.size === 0) tap = null;
     };
-    c.addEventListener('pointerup', end); c.addEventListener('pointercancel', end);
+    both('pointerup', end); both('pointercancel', end);
   }
   private zoomAt(x: number, y: number, f: number) { this.r3?.zoomAt(x, y, f); }
   private worldAt(sx: number, sy: number): [number, number] { return this.r3 ? this.r3.ground(sx, sy) : [this.vp.toWorldX(sx), this.vp.toWorldY(sy)]; }
@@ -429,7 +439,7 @@ export class UI implements PanelView {
     const s = this.state, sw = (c: string, t: string) => `<span><i style="background:${c}"></i>${t}</span>`, ramp = '<i class="rampa"></i>', bc = this.bcolor;
     const L = bc !== 'realista' ? (bc === 'uso' ? USES.map((u, i) => sw(['#e8c77a', '#5b8def', '#f08a3c', '#a06bd0', '#38b2ac', '#ef5b6a', '#d6d05a', '#8b93a1'][i], u)).join('') : bc === 'origem' ? HEIGHT_SRC.map((u, i) => sw(['#3fbf7f', '#4da3ff', '#f2b544', '#e0566a'][i], u)).join('') : sw('#38649e', 'baixo') + sw('#9fc060', 'médio') + sw('#fb9a40', 'torre'))
       : s.layer === 'trafego' ? [['#9ccf5b', 'leve'], ['#f2d544', 'moderado'], ['#f28a2e', 'lento'], ['#e63946', 'congestionado'], ['#8b0a1a', 'parado'], ['#ff4fd8', 'ônibus']].map(([c, t]) => sw(c, t)).join('')
-      : s.layer === 'populacao' ? `<span>baixa${ramp}alta (hab/ha)</span>` : s.layer === 'cobertura' ? `<span>${SERVICE_LABEL[s.coverageType]} a pé: coberto${ramp}sem cobertura</span>` : `<span>atrativo${ramp}pouco atrativo</span>`;
+      : s.layer === 'populacao' ? `<span>baixa${ramp}alta (hab/ha)</span>` : s.layer === 'cobertura' ? `<span>${SERVICE_LABEL[s.coverageType]} a pé:</span>${sw(COVER.near, 'perto')}${sw(COVER.part, 'em parte')}${sw(COVER.far, 'longe')}` : `<span>atrativo${ramp}pouco atrativo</span>`;
     patch($('cam'), LAYERS.map(([k, n]) => `<button class="peca" data-act="camada:${k}" aria-pressed="${k === s.layer}">${n}</button>`).join('') + `<div id="legenda" class="peca">${L}</div>`);
   }
   hm(m = this.sim.engine.clock.minuteOfDay) { return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; }
@@ -449,12 +459,17 @@ export class UI implements PanelView {
     const ns = this.panel === 'cruz' ? this.state.selectedNodes : [], key = ns.join(); if (key === this.sidesKey) return; this.sidesKey = key;
     this.sides = ns.length ? sidesOf(this.sim.world, ns) : []; this.state.sides = ns.length ? [this.sides[0]?.links ?? [], this.sides[1]?.links ?? []] : null;
   }
+  /** celular com um pedido aberto: some o que não serve ao pedido, para sobrar mapa */
+  private focus() { document.body.classList.toggle('foco', this.mobile && this.callId >= 0 && (this.panel === 'cruz' || this.panel === 'pedido') && !this.tut.on); }
   /** chamados abertos e, no lugar em foco, as placas com os nomes */
   private pins() {
+    this.focus();
     const el = $('pins'), w = this.sim.world, zoom = this.sides.length > 0 || this.callId >= 0, z = this.state.zone, c = this.call, P: { x: number; y: number; h: string; stick?: boolean }[] = [];
     if (this.played) for (const c of this.mandate.open) { const t = callText(w, c); const here = zoom && c.id === this.callId && this.tool.startsWith('service'); // no pedido aberto, tocar no losango constrói ali; os outros só marcam o lugar
       P.push({ x: c.x, y: c.y, h: zoom && !here ? '<span class="losango"><i></i></span>' : `<button class="${zoom ? 'losango' : 'peca t'}" data-act="${here ? 'aqui' : 'chamado'}:${c.id}" aria-label="${here ? 'Construir aqui' : `Chamado: ${esc(`${t.title}, ${t.place}`)}`}">${zoom ? '<i></i>' : esc(t.pin)}</button>` }); }
     this.sides.forEach((s, k) => P.push({ x: s.x, y: s.y, stick: true, h: `<span class="placa l${k}"><i>${k ? 'B' : 'A'}</i>${esc(s.name)}</span>` }));
+    const l = this.tut.named >= 0 ? this.tut.named : this.sides.length ? -1 : this.state.selectedLink; // rua citada ou escolhida: o nome no mapa pode não caber no trecho, a placa sempre aparece
+    if (l >= 0) { const g = w.graph, e = g.linkFwd[l], m: [number, number] = [0, 0]; g.pointAt(e, g.eLen[e] / 2, m); P.push({ x: m[0], y: m[1], stick: true, h: `<span class="placa area ${this.tut.named >= 0 ? 'alta' : 'via'}">${esc(g.name(l))}</span>` }); }
     if (z && c) P.push({ x: z.x, y: z.y + z.r, stick: true, h: `<span class="placa area">${esc(callText(w, c).place)}</span>` });
     patch(el, P.map((p) => p.h).join('')); const box = this.panel ? $('painel') : null, right = box && !this.mobile ? box.offsetLeft : this.vp.w, bottom = box && this.mobile ? box.offsetTop : this.vp.h - 100, left = this.mobile ? 0 : 230;
     P.forEach((p, i) => {
@@ -465,6 +480,7 @@ export class UI implements PanelView {
   }
 
   private panels() {
+    this.focus();
     const { world: w, engine } = this.sim, cl = engine.clock, s = this.mandate.s, g = tabsOf(this.panel);
     $('hm').textContent = this.hm(); $('wd').textContent = WD[cl.weekday]; $('dia').textContent = `dia ${cl.day + 1}`; this.speeds();
     const n = waiting(this).length, first = this.played ? `<button class="peca" id="bman" data-act="${g === 'mandato' ? 'fechar' : 'aba:chamados'}" aria-expanded="${g === 'mandato'}"><span><small>Aprovação</small><span class="ap"><b class="t n">${num(s.approval)}%</b>${n ? `<i>${n} ${n > 1 ? 'chamados' : 'chamado'}</i>` : ''}</span></span></button>` : `<button class="peca pop" data-act="aba:servicos"><span><small>População</small><b class="t n">${num(w.agents.population)}</b></span></button>`;

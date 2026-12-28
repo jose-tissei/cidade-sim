@@ -14,7 +14,7 @@ export const secs = (v: number, goal: number) => (Number.isFinite(v) ? num(v, go
 
 /** uma mecânica nova: nome e uma ideia só */
 export const LESSON_TEXT: Record<Lesson, [string, string]> = {
-  saude: ['Construir perto de quem precisa', 'Uma unidade de saúde atende quem chega a pé. No mapa, laranja é quem está longe de uma; azul é quem está perto.'],
+  saude: ['Construir perto', 'A unidade de saúde atende quem chega a pé. No mapa, laranja está longe de uma; azul está perto.'],
   instalar: ['Semáforo', 'Sem semáforo, quem vem da rua menor espera uma brecha. Com ele, cada via tem a sua vez.'],
   verde: ['Tempo do semáforo', 'Enquanto uma via passa, a outra espera. Dê mais tempo a quem tem mais fila.'],
   escola: ['Vagas na escola', 'Cada escola tem um limite de alunos. Uma escola nova por perto recebe quem ficou sem vaga.'],

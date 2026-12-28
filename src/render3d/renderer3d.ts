@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { World } from '../sim/world.ts';
 import { COVER_M } from '../servicos/services-system.ts';
-import { junctionCircle, ramp, SIDE_COLOR, type RenderState } from '../render/state.ts';
+import { coverColor, junctionCircle, ramp, SIDE_COLOR, type RenderState } from '../render/state.ts';
 import { Viewport } from '../render/viewport.ts';
 import { buildingAt, type BuildingCell, type BuildingStore } from '../predios/store.ts';
 import { JAM_M, VK } from '../trafego/traffic-system.ts';
@@ -282,7 +282,7 @@ export class Renderer3D {
     if (this.sectors) { this.scene.remove(this.sectors); this.sectors.geometry.dispose(); this.sectors = null; }
     if (!key) return;
     const v = (i: number) => (s.layer === 'populacao' ? Math.log10(1 + S.pop[i] / Math.max(0.0005, S.areaKm2[i] * 100)) / 2.6 : s.layer === 'cobertura' ? 1 - w.services.sectorCoverage[s.coverageType][i] : 1 - w.econ.attractiveness[i]);
-    const m = new THREE.Mesh(polysGeometry(S.ring, S.ringOff, S.id.map((_, i) => i).filter((i) => S.urban[i]), (i) => new THREE.Color(ramp(v(i)))), flatMat({ vertexColors: true, transparent: true, opacity: 0.8 }));
+    const m = new THREE.Mesh(polysGeometry(S.ring, S.ringOff, S.id.map((_, i) => i).filter((i) => S.urban[i]), (i) => new THREE.Color(s.layer === 'cobertura' ? coverColor(1 - v(i)) : ramp(v(i)))), flatMat({ vertexColors: true, transparent: true, opacity: 0.8 }));
     m.renderOrder = -70; m.material.transparent = false; m.receiveShadow = true; m.frustumCulled = false; this.sectors = m; this.scene.add(m);
   }
 

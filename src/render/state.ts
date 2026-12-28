@@ -31,6 +31,14 @@ export function ramp(t: number): string { // 0..1 → azul-escuro→amarelo→ve
   return `rgb(${r},${Math.max(30, g)},${b})`;
 }
 
+/** serviço a pé: laranja = longe, claro = parte dos moradores, azul vivo = perto. Azul-escuro parecia sombra. */
+export const COVER = { far: '#ff8420', part: '#f4e4c1', near: '#1fa2ff' };
+/** cor do setor para uma parcela atendida (0..1) */
+export function coverColor(c: number): string {
+  const h = (x: string) => [1, 3, 5].map((i) => parseInt(x.slice(i, i + 2), 16)), t = Math.max(0, Math.min(1, c)) * 2, [a, b] = t < 1 ? [h(COVER.far), h(COVER.part)] : [h(COVER.part), h(COVER.near)], f = t < 1 ? t : t - 1;
+  return `rgb(${a.map((x, i) => Math.round(x + (b[i] - x) * f)).join()})`;
+}
+
 export interface Side { edges: number[]; name: string; /** outros nomes da mesma via, do outro lado */ also: string[]; links: number[]; /** onde pôr a placa */ x: number; y: number }
 /** as vias de um cruzamento, separadas por quem passa junto (com ou sem semáforo) */
 export function sidesOf(w: World, nodes: number[]): Side[] {
