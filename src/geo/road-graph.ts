@@ -11,6 +11,10 @@ export class RoadGraph {
   readonly eVf: Float32Array;
   /** 1 = via fechada pelo jogador */
   readonly closed: Uint8Array;
+  /** 1 = a faixa da direita é só de ônibus */
+  readonly busLane: Uint8Array;
+  /** muda quando faixas de ônibus são pintadas ou apagadas (o desenho se refaz) */
+  busLaneVersion = 0;
   readonly outStart: Int32Array; readonly outEdges: Int32Array;
   /** links → arestas (fwd, bwd/-1) */
   readonly linkFwd: Int32Array; readonly linkBwd: Int32Array;
@@ -28,7 +32,7 @@ export class RoadGraph {
     this.nE = nE;
     this.eFrom = new Int32Array(nE); this.eTo = new Int32Array(nE); this.eLen = new Float32Array(nE);
     this.eLanes = new Uint8Array(nE); this.eCls = new Uint8Array(nE); this.eLink = new Int32Array(nE); this.eRev = new Uint8Array(nE); this.eRound = new Uint8Array(nE);
-    this.eVf = new Float32Array(nE); this.closed = new Uint8Array(nE);
+    this.eVf = new Float32Array(nE); this.closed = new Uint8Array(nE); this.busLane = new Uint8Array(nE);
     this.linkFwd = new Int32Array(nL).fill(-1); this.linkBwd = new Int32Array(nL).fill(-1);
     let e = 0, mx = 0;
     for (let i = 0; i < nL; i++) {
@@ -54,6 +58,19 @@ export class RoadGraph {
     this.linkPlen = new Float32Array(nL);
     const g = data.geom;
     for (let l = 0; l < nL; l++) { let p = 0; for (let i = data.geomOff[l] + 1; i < data.geomOff[l + 1]; i++) p += Math.hypot(g[i * 2] - g[(i - 1) * 2], g[i * 2 + 1] - g[(i - 1) * 2 + 1]); this.linkPlen[l] = p; }
+  }
+
+  private nodeLinks: number[][] | null = null;
+  /** trechos ligados ao nó, nos dois sentidos */
+  linksAt(n: number): number[] {
+    if (!this.nodeLinks) { this.nodeLinks = Array.from({ length: this.nN }, () => []); for (let l = 0; l < this.nL; l++) { this.nodeLinks[this.data.a[l]].push(l); if (this.data.b[l] !== this.data.a[l]) this.nodeLinks[this.data.b[l]].push(l); } }
+    return this.nodeLinks[n];
+  }
+  /** interseção (3 ou mais trechos, ou com semáforo) mais próxima, ou -1 */
+  nearestJunction(x: number, y: number, maxDist: number): number {
+    let best = -1, bd = Infinity;
+    for (const n of this.nodesWithin(x, y, maxDist)) { const d = Math.hypot(this.nodeX[n] - x, this.nodeY[n] - y); if (d < bd && (this.nodeSignal[n] || this.linksAt(n).length > 2)) { bd = d; best = n; } }
+    return best;
   }
 
   nearestNode(x: number, y: number, maxDist = 1e9): number { return this.nodeGrid.nearest(x, y, maxDist); }
@@ -98,6 +115,9 @@ export class RoadGraph {
     }
     return best;
   }
+
+  /** faixas abertas aos carros */
+  carLanes(e: number) { return this.busLane[e] ? Math.max(1, this.eLanes[e] - 1) : this.eLanes[e]; }
 
   setLinkClosed(link: number, closed: boolean) {
     for (const e of [this.linkFwd[link], this.linkBwd[link]]) if (e >= 0) this.closed[e] = closed ? 1 : 0;

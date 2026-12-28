@@ -15,8 +15,8 @@ const ways: OsmWay[] = [
   { id: 2, tags: { highway: 'residential' }, geometry: [P(0, -300), P(0, 0), P(0, 300)] },
   { id: 3, tags: { highway: 'residential' }, geometry: [P(200, -300), P(200, 0), P(200, 300)] },
 ];
-function mk(signals: [number, number][]) {
-  const g = new RoadGraph(buildRoadGraph(ways, proj, signals).roads), T = new TrafficSystem(g), bus = new EventBus(), clock = { t: 0 };
+function mk(signals: [number, number][], W = ways) {
+  const g = new RoadGraph(buildRoadGraph(W, proj, signals).roads), T = new TrafficSystem(g), bus = new EventBus(), clock = { t: 0 };
   const ctx: any = { bus, world: {}, clock, rng: null }; T.init(ctx);
   const edge = (x0: number, y0: number, x1: number, y1: number) => { const a = g.nearestNode(x0, y0), b = g.nearestNode(x1, y1); for (let e = 0; e < g.nE; e++) if (g.eFrom[e] === a && g.eTo[e] === b) return e; throw new Error('sem aresta'); };
   const run = (s: number, each?: () => void) => { for (let k = 0; k < s / 10; k++) { each?.(); T.update(10, ctx); clock.t += 10; } };
@@ -73,5 +73,54 @@ describe('preferencial', () => {
     const { T, edge } = mk([]), side = edge(0, -300, 0, 0), main = edge(-300, 0, 0, 0);
     expect(T.nodes.yields(side)).toBe(true); expect(T.nodes.yields(main)).toBe(false);
     expect(gapCapacity(0) * 3600).toBeGreaterThan(1000); expect(gapCapacity(800)).toBeLessThan(gapCapacity(200)); expect(gapCapacity(5000)).toBeGreaterThan(0);
+  });
+});
+
+describe('semáforos do jogador', () => {
+  const flow = (s: ReturnType<typeof mk>, secs: number) => { // avenida cheia nos dois sentidos + rua transversal
+    const E = s.edge, ew = [E(-300, 0, 0, 0), E(0, 0, 200, 0), E(200, 0, 500, 0)], we = [E(500, 0, 200, 0), E(200, 0, 0, 0), E(0, 0, -300, 0)], side = [E(0, -300, 0, 0), E(0, 0, 0, 300)];
+    s.run(secs, () => { s.T.addVehicle(-1, VK.CAR, 3, ew); s.T.addVehicle(-1, VK.CAR, 3, we); s.T.addVehicle(-1, VK.CAR, 1, side); });
+  };
+  it('instalar controla todas as chegadas; retirar volta ao estado original', () => {
+    const s = mk([]), n = s.g.nearestNode(0, 0), N = s.T.nodes, side = s.edge(0, -300, 0, 0), v = N.version;
+    expect(N.nodesAt(n)).toEqual([n]); expect(N.entering([n]).length).toBe(4); expect(s.g.nearestJunction(5, 5, 50)).toBe(n); expect(s.g.nearestJunction(-300, 0, 50)).toBe(-1);
+    s.T.setSignal([n], true); expect(N.count).toBe(1); expect(N.approaches[N.at[n]].length).toBe(4); expect(N.sig[side]).toBe(0); expect(N.yields(side)).toBe(false); expect(N.version).toBeGreaterThan(v);
+    s.T.setSignal([n], false); expect(N.count).toBe(0); expect(N.sig[side]).toBe(-1); expect(N.yields(side)).toBe(true);
+  });
+  it('ajuda a rua que cedia a uma avenida cheia', () => {
+    const a = mk([]), b = mk([]), side = a.edge(0, -300, 0, 0); b.T.setSignal([b.g.nearestNode(0, 0)], true); flow(a, 3600); flow(b, 3600);
+    expect(b.T.wait[side]).toBeLessThan(a.T.wait[side] * 0.7); expect(b.T.queued[side]).toBeLessThan(a.T.queued[side]);
+  });
+  it('verde fixo não muda com a demanda, respeita os limites e sobrevive a outro semáforo novo', () => {
+    const s = mk([ll(0, 0)]), n = s.g.nearestNode(0, 0), N = s.T.nodes, side = s.edge(0, -300, 0, 0);
+    s.T.setGreen(n, 30); expect(N.mainGreen(N.at[n])).toBe(30); expect(N.green(side)).toBe(CYCLE_S - 10 - 30); flow(s, 1800); expect(N.mainGreen(N.at[n])).toBe(30);
+    s.T.setSignal([s.g.nearestNode(200, 0)], true); expect(N.count).toBe(2); expect(N.mainGreen(N.at[n])).toBe(30); expect(N.manual[N.at[n]]).toBe(1);
+    s.T.setGreen(n, 500); expect(N.green(side)).toBe(15); s.T.setGreen(n, null); expect(N.manual[N.at[n]]).toBe(0);
+  });
+  it('ninguém some ao trocar o controle com fila formada', () => {
+    const s = mk([]), n = s.g.nearestNode(0, 0); let out = 0; s.bus.on('vehicle:arrived', () => out++);
+    flow(s, 600); s.T.setSignal([n], true); flow(s, 600); s.T.setSignal([n], false); s.run(9000); expect(out).toBe(360); expect(s.T.active.length).toBe(0);
+  });
+  it('guarda a espera de ontem no mesmo horário', () => {
+    const s = mk([ll(0, 0)]), e = s.edge(0, -300, 0, 0); s.run(3600); expect(s.T.meanWait([e], 1)).toBeNaN(); s.run(86400); expect(s.T.meanWait([e], 1)).toBeCloseTo(s.T.meanWait([e]), -1);
+  });
+});
+
+describe('faixa de ônibus', () => {
+  /** avenida de 2 faixas com semáforo e demanda acima da capacidade; devolve o tempo do ônibus e quantos carros passaram */
+  const trip = (lane: boolean) => {
+    const { g, T, bus, edge, run } = mk([ll(0, 0)], ways.map((w) => (w.id === 1 ? { ...w, tags: { ...w.tags, lanes: '4' } } : w))), a = edge(-300, 0, 0, 0), b = edge(0, 0, 200, 0), c = edge(200, 0, 500, 0), arr = { car: 0, bus: 0 }; let now = 0;
+    T.setGreen(g.eTo[a], 20); if (lane) T.setBusLane([a, b, c].map((e) => g.eLink[e]), true);
+    bus.on('vehicle:arrived', (e) => { if (e.kind === VK.BUS) arr.bus = now; else arr.car++; });
+    const cars = () => { now += 10; for (let k = 0; k < 6; k++) if (T.count[a] < T.storage[a]) T.addVehicle(-1, VK.CAR, 1, [a, b, c]); };
+    run(900, cars); const t0 = now; T.addVehicle(-1, VK.BUS, 2.5, [a, b, c]); run(1200, cars);
+    return { bus: arr.bus - t0, car: arr.car, T, g, links: [a, b, c].map((e) => g.eLink[e]), edges: [a, b, c], run };
+  };
+  const no = trip(false), yes = trip(true);
+  it('o ônibus passa ao lado da fila; os carros perdem vazão', () => { expect(yes.bus).toBeGreaterThan(0); expect(yes.bus).toBeLessThan(no.bus * 0.6); expect(yes.car).toBeLessThan(no.car); });
+  it('o ônibus respeita o vermelho', () => { const free = 800 / (yes.g.eVf[yes.edges[0]] * 0.85); expect(yes.bus).toBeGreaterThanOrEqual(free - 10); });
+  it('pintar e apagar com ônibus na via não deixa vaga ocupada para sempre', () => {
+    const { T, links, edges, run } = trip(false); for (let k = 0; k < 6; k++) { T.addVehicle(-1, VK.BUS, 2.5, [...edges]); run(20); T.setBusLane(links, k % 2 === 0); }
+    run(6000); expect(T.active.length).toBe(0); for (const e of edges) expect(T.count[e]).toBeCloseTo(0, 3);
   });
 });

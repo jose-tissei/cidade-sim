@@ -64,6 +64,12 @@ export class Engine<W> {
     return n;
   }
 
+  /** passa o tempo o mais rápido possível, por `budgetMs`, sem passar de `until` (s). Mesma simulação, sem saltos. */
+  burn(budgetMs: number, until: number) {
+    this.acc = 0; const t0 = performance.now();
+    while (!this.clock.paused && this.clock.t < until && performance.now() - t0 < budgetMs) this.step(STEP_S);
+  }
+
   step(dt: number) {
     const { clock, bus } = this;
     for (const s of this.systems) {

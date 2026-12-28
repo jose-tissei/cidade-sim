@@ -8,11 +8,17 @@ export interface Line {
   stopNode: number[]; stopX: number[]; stopY: number[];
   edges: number[]; stopEdgeIdx: number[]; cumDist: number[];
   headwayPeak: number; headwayOff: number; offset: number;
+  /** sentido de volta de uma linha do jogador (criada junto com a ida) */
+  back?: boolean;
+  /** atraso acumulado (s) pelas filas de carros até cada parada; trechos com faixa de ônibus não somam */
+  delay?: number[];
   busesSpawned: number; boardings: number; kmRun: number;
 }
 interface Bus { vehicle: number; line: number; nextStop: number; lastIdx: number; load: number; riders: number[]; }
 export interface RideOption { line: number; board: number; alight: number; accessM: number; egressM: number; minutes: number }
 
+/** intervalo (min) no pico das linhas do OSM, que não traz horário */
+export const DEFAULT_HEADWAY = 18;
 const CAPACITY = 75;
 const BUS_SPEED_EST = 4.8;  // m/s efetivo incl. paradas (estimativa p/ escolha modal)
 const WALK = 1.3;
@@ -60,7 +66,7 @@ export class TransitSystem implements System<World> {
   }
 
   /** cria linha a partir de pontos (x,y) das paradas; retorna id ou -1 se inviável */
-  addLine(ref: string, name: string, stops: [number, number][], custom: boolean, headway = 18): number {
+  addLine(ref: string, name: string, stops: [number, number][], custom: boolean, headway = DEFAULT_HEADWAY): number {
     const { graph, traffic } = this.w;
     const nodes: number[] = [], xs: number[] = [], ys: number[] = [];
     for (const [x, y] of stops) {
@@ -102,7 +108,7 @@ export class TransitSystem implements System<World> {
       const tmp = this.addLine(l.ref, l.name, stops, l.custom, l.headwayPeak);
       if (tmp < 0) { l.active = false; continue; }
       const n = this.lines.pop()!; // reaproveita geometria calculada
-      Object.assign(l, { stopNode: n.stopNode, stopX: n.stopX, stopY: n.stopY, edges: n.edges, stopEdgeIdx: n.stopEdgeIdx, cumDist: n.cumDist });
+      Object.assign(l, { stopNode: n.stopNode, stopX: n.stopX, stopY: n.stopY, edges: n.edges, stopEdgeIdx: n.stopEdgeIdx, cumDist: n.cumDist, delay: undefined });
     }
     this.rebuildGrid();
   }
@@ -118,26 +124,39 @@ export class TransitSystem implements System<World> {
 
   /** melhor opção de ônibus entre dois pontos (sem baldeação) ou null */
   findRide(ox: number, oy: number, dx: number, dy: number, maxWalk = 450): RideOption | null {
-    const near = this.grid.within(ox, oy, maxWalk);
+    const near = this.grid.within(ox, oy, maxWalk), now = this.minuteNow, weekend = this.w.clock.isWeekend;
     let best: RideOption | null = null;
     for (const ent of near) {
       const line = this.lines[this.entLine[ent]];
       if (!line.active) continue;
+      const hw = this.headway(line, now, weekend); if (!hw) continue; // não está rodando agora
       const bi = this.entIdx[ent];
       const accessM = Math.hypot(this.gxs[ent] - ox, this.gys[ent] - oy);
       for (let j = bi + 1; j < line.stopX.length; j++) {
         const egressM = Math.hypot(line.stopX[j] - dx, line.stopY[j] - dy);
         if (egressM > maxWalk) continue;
-        const ride = (line.cumDist[j] - line.cumDist[bi]) / BUS_SPEED_EST;
-        const wait = this.headwayNow() * 30;
+        const ride = (line.cumDist[j] - line.cumDist[bi]) / BUS_SPEED_EST + (line.delay ? line.delay[j] - line.delay[bi] : 0);
+        const wait = hw * 30; // metade do intervalo
         const minutes = (accessM / WALK + wait + ride + egressM / WALK) / 60;
         if (!best || minutes < best.minutes) best = { line: line.id, board: bi, alight: j, accessM, egressM, minutes };
       }
     }
     return best;
   }
-  private headwayNow() { const h = this.w ? this.hourNow : 12; return h >= 6.5 && h < 19 ? 14 : 28; }
-  private hourNow = 8;
+  private get minuteNow() { return this.w.clock.minuteOfDay; }
+  /** muda o intervalo (min) da linha no pico; fora dele é o dobro. Vale para ida e volta */
+  setHeadway(id: number, min: number) { for (const l of this.pair(id)) { l.headwayPeak = Math.max(3, Math.min(60, min)); l.headwayOff = l.headwayPeak * 2; } }
+  /** retira ou religa a linha: quem espera desiste e segue a pé; ônibus na rua terminam a viagem */
+  setActive(id: number, on: boolean, ctx: SimContext<World>) {
+    for (const l of this.pair(id)) {
+      l.active = on; if (on) continue;
+      for (const [k, q] of this.waiting) if (Math.floor(k / 1024) === l.id) { this.waiting.delete(k); for (const p of q) { this.rideOf.delete(p.agent); ctx.bus.emit('transit:alighted', { agent: p.agent }); } }
+    }
+  }
+  /** ida e volta (linha do jogador) ou só ela mesma */
+  pair(id: number): Line[] { const l = this.lines[id], o = l.back ? this.lines[id - 1] : this.lines[id + 1]?.back ? this.lines[id + 1] : null; return o ? [l, o] : [l]; }
+  /** ônibus·km por dia útil da linha com o intervalo dado (estimativa pelo horário) */
+  kmPerDay(l: Line, headwayPeak = l.headwayPeak): number { let n = 0; for (let m = 0; m < 1440; m++) { const h = this.headway({ ...l, headwayPeak, headwayOff: headwayPeak * 2 }, m, false); if (h > 0 && m % Math.max(1, Math.round(h)) === 0) n++; } return (n * l.cumDist[l.cumDist.length - 1]) / 1000; }
 
   /** agente chegou ao ponto de embarque: entra na fila da parada */
   queue(agent: number, line: number, board: number, alight: number, now: number) {
@@ -157,13 +176,13 @@ export class TransitSystem implements System<World> {
   }
 
   private onMinute(m: number, ctx: SimContext<World>) {
-    this.hourNow = m / 60;
     const weekend = ctx.clock.isWeekend;
     for (const l of this.lines) {
       if (!l.active) continue;
       const h = this.headway(l, m, weekend);
       if (h > 0 && (m + l.offset) % Math.max(1, Math.round(h)) === 0) this.spawn(l, ctx);
     }
+    if (m % 15 === 0) this.updateDelays();
     if (m % 15 === 0) { // desistência: espera > 50 min
       const t = ctx.clock.t;
       for (const [k, q] of this.waiting) {
@@ -171,6 +190,12 @@ export class TransitSystem implements System<World> {
         if (!q.length) this.waiting.delete(k);
       }
     }
+  }
+
+  /** o ônibus preso na fila dos carros demora mais: quem escolhe o modo leva isso em conta */
+  updateDelays() {
+    const T = this.w.traffic;
+    for (const l of this.lines) { const D = [0]; let a = 0, k = 0; for (let i = 0; i < l.edges.length; i++) { a += T.busDelay(l.edges[i]); while (l.stopEdgeIdx[k + 1] === i) D[++k] = a; } l.delay = D; }
   }
 
   private spawn(l: Line, ctx: SimContext<World>) {

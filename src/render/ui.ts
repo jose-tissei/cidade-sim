@@ -1,102 +1,168 @@
 import type { Simulation } from '../sim/create.ts';
-import { Interventions } from '../sim/interventions.ts';
-import { Renderer, type LayerId, type RenderState } from './renderer.ts';
+import { Interventions, type Result } from '../sim/interventions.ts';
+import { sidesOf, type LayerId, type RenderState, type Side } from './state.ts';
+import { StreetLabels } from './labels.ts';
+import { callText, figures, secs } from './call-text.ts';
+import { Tutorial, tutorialSeen } from './tutorial.ts';
 import { Viewport } from './viewport.ts';
 import { SPEEDS } from '../core/clock.ts';
-import { ROAD_CLASSES } from '../geo/types.ts';
 import { SERVICE_LABEL } from '../servicos/services-system.ts';
-import { JAM_M } from '../trafego/traffic-system.ts';
-import { CYCLE_S } from '../trafego/intersections.ts';
-import { GEOM_SRC, HEIGHT_SRC, USES, ringArea, type BuildingCell, type BuildingStore } from '../predios/store.ts';
+import { HEIGHT_SRC, USES, type BuildingCell, type BuildingStore } from '../predios/store.ts';
 import type { Renderer3D } from '../render3d/renderer3d.ts';
 import type { ColorMode } from '../render3d/buildings-mesh.ts';
 import { FISCAL } from '../economia/params.ts';
+import { RULES, type Call, type Outcome } from '../mandato/mandate-system.ts';
+import { SCENARIOS, type Tool as Unlock } from '../mandato/scenarios.ts';
+import { resultCard } from './result-card.ts';
+import { compareTable, waiting, panelBody, tabsOf, type Panel, type PanelView } from './ui-panels.ts';
+import { $, PAUSE, big, btn, esc, icon, line, money, num, patch, pct, sec, type Icon } from './ui-kit.ts';
 
-type Tool = 'inspect' | 'close' | 'bus' | 'service0' | 'service1' | 'service2';
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const fmt = (n: number) => Math.round(n).toLocaleString('pt-BR');
-/** Catedral: destino ao abrir o 3D a partir da vista geral (m, projeção local) */
-const CENTRO: [number, number] = [2720, 1560];
-const money = (v: number) => (v < 0 ? '-' : '') + 'R$ ' + (Math.abs(v) / 1e6).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + ' mi';
+type Tool = 'inspect' | 'close' | 'signal' | 'bus' | 'service0' | 'service1' | 'service2';
+interface Note { title: string; text: string; cls?: string; secs?: number; /** fica até o jogador tocar */ stay?: boolean; undo?: boolean; act?: [string, string] }
 
-/** UI: ferramentas de intervenção, painéis de métricas e controles de tempo. Não contém regra de simulação. */
-export class UI {
+const UNDO_S = 10;
+const WD = ['seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom'], WDL = ['segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado', 'domingo'];
+/** ferramenta → o que precisa ter sido apresentado */
+const NEEDS: Partial<Record<Tool, Unlock>> = { close: 'close', signal: 'signal', bus: 'bus', service0: 'service0', service1: 'service1', service2: 'service2' };
+const TOOLS: [Tool, string, string][] = [
+  ['inspect', 'Ver de perto', 'Toque numa rua ou num prédio para ver os dados.'],
+  ['close', 'Fechar via', `Toque numa via para fechar a rua num raio de 1,5 km, ou reabrir. Custa ${money(FISCAL.closedPerDay)} por dia.`],
+  ['signal', 'Cruzamento', 'Toque numa esquina para ver quem espera e o que dá para mudar.'],
+  ['bus', 'Linha de ônibus', ''],
+  ['service0', 'Escola', `Custa ${money(FISCAL.facilityBuild[0])}. Toque no mapa para construir.`],
+  ['service1', 'Saúde', `Custa ${money(FISCAL.facilityBuild[1])}. Toque no mapa para construir.`],
+  ['service2', 'Segurança', `Custa ${money(FISCAL.facilityBuild[2])}. Toque no mapa para construir.`],
+];
+const LAYERS: [LayerId, string][] = [['trafego', 'Tráfego'], ['populacao', 'População'], ['cobertura', 'Cobertura'], ['atratividade', 'Atratividade']];
+export const END: Record<Outcome, [string, string]> = {
+  destaque: ['Reeleição em destaque', 'A cidade viu os pedidos resolvidos e votou em peso.'], reeleito: ['Reeleição', 'Deu trabalho, mas a cidade aprovou o seu mandato.'], derrota: ['Não deu', 'A meta não foi alcançada. A cidade escolheu outro caminho.'],
+  cassado: ['Mandato interrompido', `A aprovação caiu abaixo de ${RULES.lose}%.`], falencia: ['Contas no vermelho', `O caixa ficou negativo por ${RULES.redDays} dias seguidos.`],
+};
+
+/** Interface "Encosta da Catedral": HUD, ferramentas, um painel por vez e avisos. Não contém regra de simulação. */
+export class UI implements PanelView {
   readonly vp = new Viewport();
-  readonly state: RenderState = { layer: 'trafego', coverageType: 0, hoverLink: -1, selectedLink: -1, draftStops: [], ghost: null, showAgents: true, showLots: true };
-  private tool: Tool = 'inspect';
-  private iv!: Interventions;
-  private renderer!: Renderer;
-  private sim!: Simulation;
-  private lastPanel = 0;
-  private logLen = 0;
-  /** vista 3D: criada na primeira vez que é ligada (Three.js carrega sob demanda) */
-  r3: Renderer3D | null = null; is3d = false;
-  onSave: () => void = () => {}; onLoad: (f: File) => void = () => {};
+  readonly state: RenderState = { layer: 'trafego', coverageType: 0, sides: null, zone: null, line: -1, hoverNodes: [], selectedNodes: [], hoverLink: -1, selectedLink: -1, draftStops: [], ghost: null, showAgents: true, showLots: true };
+  private tool: Tool = 'inspect'; panel: Panel | null = null; bcolor: ColorMode = 'realista';
+  iv!: Interventions; sim!: Simulation;
+  private lastPanel = 0; log: string[] = []; private headway = 10; lineId = -1; private hint = '';
+  building: { cell: BuildingCell; b: number } | null = null;
+  /** mapa 3D: o Three.js carrega depois da interface; sem WebGL, fica null */
+  r3: Renderer3D | null = null; private labels: StreetLabels;
+  more = false; tip = false; callId = -1; private sides: Side[] = [];
+  private tut = new Tutorial(this);
+  onSave: () => void = () => {}; onLoad: (f: File) => void = () => {}; onStart: (id: string) => void = () => {};
+  private reduce = matchMedia('(prefers-reduced-motion: reduce)');
 
-  constructor(private base: HTMLCanvasElement, private dyn: HTMLCanvasElement, private glc: HTMLCanvasElement, private store: BuildingStore, private lots: BuildingStore) {}
+  constructor(private glc: HTMLCanvasElement, names: HTMLCanvasElement, readonly store: BuildingStore, readonly lots: BuildingStore) { this.labels = new StreetLabels(names); }
+  get mobile() { return matchMedia('(max-width: 900px)').matches; }
+  private get mandate() { return this.sim.world.mandate; }
+  /** a partida tem (ou teve) mandato */
+  private get played() { return this.mandate.rules.days > 0; }
 
   bind(sim: Simulation) {
-    this.sim = sim; this.iv = new Interventions(sim.engine);
-    const { world } = sim;
-    this.renderer = new Renderer(this.base, this.dyn, this.vp, world, this.store, this.lots);
-    this.r3?.bind(world);
+    this.sim = sim; this.iv = new Interventions(sim.engine); this.iv.blocked = sim.world.mandate.rules.blocked ?? {};
+    const { world } = sim, { bus } = sim.engine;
+    this.r3?.bind(world); this.labels.bind(world); this.unfocus();
     const ext = world.city.meta.extent;
-    this.resize();
-    this.vp.fit(ext.minX, ext.minY, ext.maxX, ext.maxY);
-    this.logLen = 0;
-    $('log').innerHTML = '<small>Nenhuma intervenção ainda.</small>';
-    sim.engine.bus.on('intervention', (e) => this.logIntervention(e.label));
-    this.buildLegend();
+    this.resize(); this.vp.fit(ext.minX, ext.minY, ext.maxX, ext.maxY);
+    this.log = []; this.before.clear(); this.touched.clear(); this.clearSel(); this.close(); this.notes.length = 0; this.dismiss(); this.lvl = '';
+    const mine = <T>(f: (e: T) => void) => (e: T) => { if (this.sim === sim) f(e); }; // partida trocada não fala mais
+    bus.on('intervention', mine((e) => { this.log.unshift(`${this.when(e.simTime)}: ${e.label}`); })); bus.on('intervention:undone', mine((e) => { this.log.unshift(`Desfez: ${e.label}`); }));
+    bus.on('mandate:call', mine((e) => this.onCall(e.id, e.status))); bus.on('mandate:week', mine(() => this.onWeek())); bus.on('mandate:end', mine(() => this.onEnd()));
+    bus.on('work:result', mine((e) => this.onWork(e.index)));
+    this.setTool('inspect'); this.panels();
   }
 
   init() {
     window.addEventListener('resize', () => this.resize());
-    // velocidades
-    const sp = $('speeds'); sp.innerHTML = '';
-    for (const s of SPEEDS) {
-      const b = document.createElement('button'); b.className = 'btn'; b.textContent = s === 0 ? '⏸' : s === 1 ? '1×' : s + '×'; b.dataset.s = String(s);
-      b.onclick = () => this.setSpeed(s); sp.appendChild(b); sp.append(' ');
+    $('vel').innerHTML = SPEEDS.map((s) => `<button class="peca n" data-act="vel:${s}" aria-label="${s ? `Velocidade ${s} vezes` : 'Pausar'}">${s ? s + '×' : PAUSE}</button>`).join('');
+    $('vista').innerHTML = ([['rotL', 'Girar à esquerda'], ['rotR', 'Girar à direita'], ['tiltD', 'Ver de cima, ou voltar'], ['city', 'Ver a cidade toda']] as [Icon, string][]).map(([k, t]) => `<button class="peca${k.startsWith('rot') ? ' g3' : ''}" data-act="gira:${k}" title="${t}" aria-label="${t}">${icon(k)}</button>`).join('');
+    this.buildLayers();
+    document.addEventListener('click', (e) => { const z = (e.target as Element).closest?.<HTMLElement>('[data-tut]'); if (z) return this.tut.act(z.dataset.tut!); const b = (e.target as Element).closest?.<HTMLElement>('[data-act]'); if (b && !(b as HTMLButtonElement).disabled && b.tagName !== 'INPUT' && b.tagName !== 'SELECT') this.act(b.dataset.act!); });
+    document.addEventListener('change', (e) => { const t = e.target as HTMLInputElement; if (t.dataset?.act) this.act(t.dataset.act, t.type === 'checkbox' ? String(t.checked) : t.value); });
+    $<HTMLInputElement>('file').onchange = (e) => { const i = e.target as HTMLInputElement, f = i.files?.[0]; if (f) this.onLoad(f); i.value = ''; };
+    this.pointers();
+    window.addEventListener('keydown', (e) => {
+      const el = e.target as Element; if (this.tut.on) { if (e.key === 'Escape') this.tut.end(true); return; } if (el.matches?.('input,select') || e.ctrlKey || e.metaKey || e.altKey || $('tela').classList.contains('on')) return;
+      if (e.code === 'Space' && !el.closest?.('button,a')) { e.preventDefault(); this.setSpeed(this.sim.engine.clock.paused ? this.sim.engine.clock.speed || 60 : 0); }
+      if (e.key === 'Escape') { if (this.panel) this.close(); else this.setTool('inspect'); }
+      const n = +e.key, T = this.tools(); if (n >= 1 && n <= T.length) this.act(`ferr:${T[n - 1][0]}`);
+    });
+  }
+
+  /** todos os botões da interface passam por aqui: "ação:argumento" */
+  act(a: string, val = '') {
+    const [k, x] = a.split(':'), s = this.state, g = this.sim.world.graph, B = document.body.classList;
+    switch (k) {
+      case 'vel': return this.setSpeed(+x);
+      case 'ferr': this.close(); this.unfocus(); B.remove('leque'); return this.setTool(x as Tool);
+      case 'camada': s.layer = x as LayerId; this.vp.version++; return this.buildLayers();
+      case 'cob': s.coverageType = +x; s.layer = 'cobertura'; this.vp.version++; this.buildLayers(); if (this.mobile) this.close(); return;
+      case 'gira':
+        if (x === 'city') return this.wholeCity(); if (x !== 'tiltD') return this.r3?.rotate(x === 'rotL' ? -30 : 30, 0);
+        if (this.r3) this.goTo(this.vp.cx, this.vp.cy, this.vp.k, this.r3.tilt > 20 ? 8 : 58, true); return;
+      case 'mais': this.more = !this.more; return this.panels();
+      case 'dica': this.tip = true; return this.panels();
+      case 'libera': this.mandate.s.free = true; this.note({ title: 'Tudo liberado', text: 'Todas as ferramentas já estão na lista.', cls: 'ok' }, true); return this.panels();
+      case 'pular': { const n = this.nextStop; if (n) this.skip(n[0]); return; }
+      case 'parar': this.setSpeed(0); return this.panels();
+      case 'eleicao': return this.mandate.vote();
+      case 'tutorial': return this.tut.start(true);
+      case 'aqui': { const c = this.mandate.open.find((c) => c.id === +x); if (c) this.build(c.service, c.x, c.y); return; }
+      case 'ver': { const l = +x; this.unfocus(); this.setTool('inspect'); s.selectedLink = l; this.openPanel('via'); return this.goTo(g.nodeX[g.data.a[l]], g.nodeY[g.data.a[l]], this.mobile ? 0.8 : 1.2); }
+      case 'segunda': return this.skip((this.sim.engine.clock.day - this.sim.engine.clock.weekday + 7) * 86400 + 60);
+      case 'efeito': return this.skip(this.sim.engine.clock.t + 930);
+      case 'aba': return this.panel === x && !$('painel').contains(document.activeElement) ? this.close() : this.openPanel(x as Panel);
+      case 'fechar': return this.close();
+      case 'leque': case 'camadas': { const on = B.contains(k); this.close(); B.remove('leque', 'camadas'); if (!on) B.add(k); return this.buildDock(); }
+      case 'comecar': this.close(); return this.setSpeed(this.speedBack);
+      case 'chamado': { const c = this.mandate.s.calls.find((c) => c.id === +x); if (c) this.goCall(c); return; }
+      // cruzamento
+      case 'alarga': return this.signal(() => this.iv.setLanes(+x, g.eLanes[g.linkFwd[+x]] + 1));
+      case 'via': this.unfocus(); this.setTool('inspect'); s.selectedLink = +x; return this.openPanel('via');
+      case 'verde': { const N = this.sim.world.traffic.nodes, n = s.selectedNodes[0], G = N.mainGreen(N.at[n]); return this.signal(() => this.iv.setGreen(n, x === 'auto' ? null : G + +x)); }
+      case 'sinal': return this.signal(() => this.iv.setSignal(s.selectedNodes, x === '1'));
+      // via
+      case 'limite': return this.tell(this.iv.setSpeed(s.selectedLink, Math.max(10, this.kmh(s.selectedLink) + +x)));
+      case 'faixa': return this.tell(this.iv.setLanes(s.selectedLink, g.eLanes[g.linkFwd[s.selectedLink]] + +x));
+      case 'so-onibus': this.tell(this.iv.setBusLane(s.selectedLink, x === '1'), x === '1' ? 'Faixa de ônibus pintada' : 'Faixa devolvida aos carros'); this.vp.version++; return;
+      case 'trecho': this.tell(this.iv.toggleRoad(s.selectedLink)); this.vp.version++; return;
+      // ônibus
+      case 'hw': this.headway = Math.max(3, Math.min(60, this.headway + +x)); return this.ribbon();
+      case 'limpa': s.draftStops = []; return this.ribbon();
+      case 'cria': { const r = this.iv.addBusLine(s.draftStops, this.headway); if (r.ok) { s.draftStops = []; this.vp.version++; } this.tell(r, 'Linha criada', 'Ida e volta. Os passageiros já podem escolher a linha.'); return this.ribbon(); }
+      case 'linha': this.lineId = +x; return this.openPanel('linha');
+      case 'hw-linha': { const id = this.panel === 'pedido' ? this.call!.line! : this.lineId; return this.tell(this.iv.setHeadway(id, this.sim.world.transit.lines[id].headwayPeak + +x), 'Intervalo mudado', 'O custo diário muda a partir de hoje.'); }
+      case 'liga-linha': return this.tell(this.iv.setLineActive(this.lineId, x === '1'), x === '1' ? 'Linha religada' : 'Linha retirada', 'O custo diário muda a partir de hoje.');
+      // avisos
+      case 'desfaz': if (this.iv.undo()) { this.vp.version++; for (const n of s.selectedNodes) { this.before.delete(n); this.touched.delete(n); } if (s.selectedNodes.length) s.selectedNodes = this.sim.world.traffic.nodes.nodesAt(s.selectedNodes[0]); } this.dismiss(); return this.panels();
+      case 'xis': return this.dismiss();
+      // menu e telas
+      case 'agentes': s.showAgents = val === 'true'; return;
+      case 'lotes': s.showLots = val === 'true'; this.vp.version++; return;
+      case 'cor': this.bcolor = val as ColorMode; this.r3?.setColorMode(this.bcolor); return this.buildLayers();
+      case 'salvar': return this.onSave();
+      case 'carregar': return $('file').click();
+      case 'nova': return this.showStart(true);
+      case 'partida': this.hideStart(); return this.onStart(x);
+      case 'voltar': return this.hideStart();
+      case 'cartao': return resultCard(this.sim);
     }
-    // ferramentas
-    const tools: [Tool, string, string][] = [
-      ['inspect', '🔍 Inspecionar via', 'Clique numa via: ver dados, fechar/abrir, mudar velocidade e faixas.'],
-      ['close', '⛔ Fechar/abrir via', 'Clique numa via para fechar a rua inteira (trechos de mesmo nome num raio de 1,5 km) ou reabri-la. Veículos recalculam a rota; veja o efeito nas vias vizinhas.'],
-      ['bus', '🚌 Linha de ônibus', 'Clique em 2+ pontos (paradas, encaixadas na via). Depois "Criar linha". Passageiros passam a considerá-la.'],
-      ['service0', '🏫 Escola', 'Clique no mapa para construir uma escola; veja a cobertura (camada Cobertura) mudar.'],
-      ['service1', '🏥 Saúde', 'Clique no mapa para construir uma unidade de saúde.'],
-      ['service2', '🚓 Segurança', 'Clique no mapa para construir delegacia/bombeiros.'],
-    ];
-    const tb = $('tools');
-    for (const [id, label, help] of tools) {
-      const b = document.createElement('button'); b.className = 'btn'; b.textContent = label; b.dataset.tool = id;
-      b.onclick = () => { this.setTool(id, help); }; tb.appendChild(b);
-    }
-    this.setTool('inspect', tools[0][2]);
-    ($('layer') as HTMLSelectElement).onchange = (e) => { this.state.layer = (e.target as HTMLSelectElement).value as LayerId; $('covtype').style.display = this.state.layer === 'cobertura' ? '' : 'none'; this.vp.version++; this.buildLegend(); };
-    ($('covtype') as HTMLSelectElement).onchange = (e) => { this.state.coverageType = parseInt((e.target as HTMLSelectElement).value); this.vp.version++; };
-    ($('chkAgents') as HTMLInputElement).onchange = (e) => (this.state.showAgents = (e.target as HTMLInputElement).checked);
-    ($('chkLots') as HTMLInputElement).onchange = (e) => { this.state.showLots = (e.target as HTMLInputElement).checked; this.vp.version++; };
-    $('save').onclick = () => this.onSave();
-    $('load').onclick = () => $('file').click();
-    $('file').onchange = (e) => { const f = (e.target as HTMLInputElement).files?.[0]; if (f) this.onLoad(f); };
-    $('btn3d').onclick = () => this.set3d(!this.is3d);
-    ($('bcolor') as HTMLSelectElement).onchange = (e) => { this.r3?.setColorMode((e.target as HTMLSelectElement).value as ColorMode); this.buildLegend(); };
-    $('rotL').onclick = () => this.r3?.rotate(-30, 0); $('rotR').onclick = () => this.r3?.rotate(30, 0);
-    $('tiltU').onclick = () => this.r3?.rotate(0, 12); $('tiltD').onclick = () => this.r3?.rotate(0, -12);
-    // ponteiro unificado (mouse + toque): 1 dedo/botão = arrastar ou tocar; 2 dedos = pinça (zoom + mover)
-    const c = $('stage');
-    const pts = new Map<number, { x: number; y: number }>();
-    let tap: { x: number; y: number; moved: boolean; t: number } | null = null;
-    let pinch: { a: number; d: number; cx: number; cy: number } | null = null;
+  }
+
+  // ---------------- câmera e ponteiro ----------------
+  /** ponteiro unificado (mouse + toque): 1 dedo/botão = arrastar ou tocar; 2 dedos = pinça (zoom + mover) */
+  private pointers() {
+    const c = $('stage'), pts = new Map<number, { x: number; y: number }>();
+    let tap: { x: number; y: number; moved: boolean } | null = null, pinch: { a: number; d: number; cx: number; cy: number } | null = null, rot = false;
     const rel = (e: PointerEvent) => { const r = c.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
     const pinchState = () => { const [a, b] = [...pts.values()]; return { a: Math.atan2(b.y - a.y, b.x - a.x), d: Math.hypot(a.x - b.x, a.y - b.y) || 1, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 }; };
-    c.addEventListener('wheel', (e) => { e.preventDefault(); const r = c.getBoundingClientRect(); this.zoomAt(e.clientX - r.left, e.clientY - r.top, e.deltaY < 0 ? 1.2 : 1 / 1.2); }, { passive: false });
+    c.addEventListener('wheel', (e) => { e.preventDefault(); this.glide = null; const r = c.getBoundingClientRect(); this.zoomAt(e.clientX - r.left, e.clientY - r.top, e.deltaY < 0 ? 1.2 : 1 / 1.2); }, { passive: false });
     c.addEventListener('contextmenu', (e) => e.preventDefault());
-    let rot = false;
     c.addEventListener('pointerdown', (e) => {
-      c.setPointerCapture(e.pointerId); pts.set(e.pointerId, rel(e)); rot = e.button === 2 || e.ctrlKey || e.shiftKey;
-      if (pts.size === 1) tap = { ...rel(e), moved: false, t: performance.now() };
-      else { tap = null; pinch = pinchState(); }
+      c.setPointerCapture(e.pointerId); pts.set(e.pointerId, rel(e)); rot = e.button === 2 || e.ctrlKey || e.shiftKey; this.glide = null;
+      if (pts.size === 1) tap = { ...rel(e), moved: false }; else { tap = null; pinch = pinchState(); }
     });
     c.addEventListener('pointermove', (e) => {
       const p = rel(e);
@@ -104,269 +170,318 @@ export class UI {
       const prev = pts.get(e.pointerId)!; pts.set(e.pointerId, p);
       if (pts.size >= 2 && pinch) {
         const n = pinchState();
-        if (this.is3d && this.r3) { // 3D: girar os dedos = rotação; arrastar os dois na vertical = inclinação
+        if (this.r3) { // girar os dedos = rotação; arrastar os dois na vertical = inclinação
           let da = ((n.a - pinch.a) * 180) / Math.PI; if (da > 180) da -= 360; if (da < -180) da += 360;
           this.r3.rotate(-da, (pinch.cy - n.cy) * 0.3);
-        } else this.vp.pan(n.cx - pinch.cx, n.cy - pinch.cy);
-        this.zoomAt(n.cx, n.cy, n.d / pinch.d);
-        pinch = n; return;
+        }
+        this.zoomAt(n.cx, n.cy, n.d / pinch.d); pinch = n; return;
       }
       if (tap) {
         if (Math.abs(p.x - tap.x) + Math.abs(p.y - tap.y) > (e.pointerType === 'mouse' ? 3 : 10)) tap.moved = true;
-        if (tap.moved) { if (!(this.is3d && this.r3)) this.vp.pan(p.x - prev.x, p.y - prev.y); else if (rot) this.r3.rotate((p.x - prev.x) * 0.35, (prev.y - p.y) * 0.3); else this.r3.pan(prev.x, prev.y, p.x, p.y); }
+        if (tap.moved) { if (rot) this.r3?.rotate((p.x - prev.x) * 0.35, (prev.y - p.y) * 0.3); else this.r3?.pan(prev.x, prev.y, p.x, p.y); }
       }
     });
     const end = (e: PointerEvent) => {
-      const t = tap; pts.delete(e.pointerId);
-      if (pts.size < 2) pinch = null;
+      const t = tap; pts.delete(e.pointerId); if (pts.size < 2) pinch = null;
       if (e.type === 'pointerup' && t && !t.moved && pts.size === 0 && !rot) { tap = null; this.click(t.x, t.y); }
       if (pts.size === 0) tap = null;
     };
     c.addEventListener('pointerup', end); c.addEventListener('pointercancel', end);
-    // painéis recolhíveis (mobile)
-    const panel = (id: string, btn: string) => { $(btn).onclick = () => { const on = !$(id).classList.contains('open'); document.querySelectorAll('aside').forEach((a) => a.classList.remove('open')); document.querySelectorAll('.pbtn').forEach((x) => x.classList.remove('on')); if (on) { $(id).classList.add('open'); $(btn).classList.add('on'); } }; };
-    panel('left', 'pbL'); panel('right', 'pbR');
-    window.addEventListener('keydown', (e) => {
-      if (e.code === 'Space') { e.preventDefault(); this.setSpeed(this.sim.engine.clock.paused ? (this.sim.engine.clock.speed || 60) : 0); }
-      if (e.key === 'Escape') { this.state.draftStops = []; this.state.selectedLink = -1; this.setTool('inspect', ''); $('road').style.display = 'none'; }
-    });
+  }
+  private zoomAt(x: number, y: number, f: number) { this.r3?.zoomAt(x, y, f); }
+  private worldAt(sx: number, sy: number): [number, number] { return this.r3 ? this.r3.ground(sx, sy) : [this.vp.toWorldX(sx), this.vp.toWorldY(sy)]; }
+  screenAt(x: number, y: number): [number, number] | null { return this.r3 ? this.r3.screen(x, y) : [this.vp.toScreenX(x), this.vp.toScreenY(y)]; }
+
+  private glide: { x0: number; y0: number; k0: number; x1: number; y1: number; k1: number; p0: number; p1: number; t: number } | null = null;
+  /** centro da parte do mapa que a interface não cobre (offset*: a posição final do painel, sem a animação de entrada) */
+  private clearSpot(): [number, number] {
+    const el = $('painel'), B = document.body.classList, on = !!this.panel && (!B.contains('tut') || B.contains('tut-painel')), p = { top: el.offsetTop, left: el.offsetLeft }, top = $('vel').getBoundingClientRect().bottom, w = window.innerWidth;
+    const side = !this.mobile || el.offsetWidth < w * 0.7;
+    return !side || !on && this.mobile ? [w / 2, (top + (on ? p.top : window.innerHeight * 0.8)) / 2 + 20] : [on ? ((this.mobile ? 0 : 250) + p.left) / 2 : w / 2, window.innerHeight / 2];
+  }
+  /** leva a câmera até (x, y), deixando o lugar na parte visível do mapa */
+  goTo(x: number, y: number, k = this.vp.k, pitch = this.r3?.pitch ?? 58, still = false) {
+    const v = this.vp, r = this.r3, p0 = r?.tilt ?? pitch, a = { x: v.cx, y: v.cy, k: v.k }, [tx, ty] = still ? [v.w / 2, v.h / 2] : this.clearSpot(); v.cx = x; v.cy = y; v.k = k; if (r) r.pitch = pitch;
+    const [gx, gy] = this.worldAt(tx, ty), to = { x: 2 * x - gx, y: 2 * y - gy, k: v.k };
+    if (this.reduce.matches) { v.cx = to.x; v.cy = to.y; } else { this.glide = { x0: a.x, y0: a.y, k0: a.k, x1: to.x, y1: to.y, k1: to.k, p0, p1: pitch, t: performance.now() }; if (r) r.pitch = p0; v.cx = a.x; v.cy = a.y; v.k = a.k; }
+    v.version++;
+  }
+  private stepGlide() {
+    const g = this.glide; if (!g) return; const u = Math.min(1, (performance.now() - g.t) / 420), e = 1 - (1 - u) ** 3, v = this.vp;
+    v.cx = g.x0 + (g.x1 - g.x0) * e; v.cy = g.y0 + (g.y1 - g.y0) * e; v.k = g.k0 * (g.k1 / g.k0) ** e; if (this.r3) this.r3.pitch = g.p0 + (g.p1 - g.p0) * e; v.version++; if (u === 1) this.glide = null;
+  }
+  /** se a interface cobriu o lugar escolhido, desloca o mapa */
+  private keepVisible(x: number, y: number) {
+    const p = this.screenAt(x, y); if (!p) return; const e = $('painel'), r = { left: e.offsetLeft, right: e.offsetLeft + e.offsetWidth, top: e.offsetTop };
+    if (p[0] > r.left - 40 && p[0] < r.right + 40 && p[1] > r.top - 50) this.goTo(x, y);
   }
 
-  private zoomAt(x: number, y: number, f: number) { if (this.is3d && this.r3) this.r3.zoomAt(x, y, f); else this.vp.zoomAt(x, y, f); }
-
-  /** liga/desliga a vista 3D mantendo o lugar do mapa */
-  async set3d(on: boolean) {
-    const b = $('btn3d') as HTMLButtonElement;
-    if (on && !this.r3) {
-      b.textContent = '…'; b.disabled = true;
-      try {
-        const { Renderer3D } = await import('../render3d/renderer3d.ts');
-        if (!this.store.index) await this.store.init();
-        this.r3 = new Renderer3D(this.glc, this.vp, this.store, this.lots); this.r3.bind(this.sim.world);
-      } catch (e) { console.error(e); this.r3 = null; $('help').textContent = 'Não foi possível abrir o 3D neste navegador (WebGL 2 indisponível ou dados de prédios ausentes).'; b.textContent = '🏙 3D'; b.disabled = false; return; }
-      b.disabled = false;
-    }
-    this.is3d = on; b.textContent = on ? '🗺 2D' : '🏙 3D';
-    document.body.classList.toggle('is3d', on);
-    if (on && this.vp.k < 0.3) { const v = this.vp, whole = v.k < 0.08; if (whole) { v.cx = CENTRO[0]; v.cy = CENTRO[1]; } v.k = 0.75; } // da vista geral, desce no centro
-    this.resize(); this.buildLegend();
+  /** abre o mapa 3D; devolve false se o navegador não consegue */
+  async open3d(): Promise<boolean> {
+    try {
+      const { Renderer3D } = await import('../render3d/renderer3d.ts'); await this.store.init().catch((e) => console.warn('prédios indisponíveis', e));
+      this.r3 = new Renderer3D(this.glc, this.vp, this.store, this.lots); this.r3.bind(this.sim.world); this.resize(); return true;
+    } catch (e) { console.error(e); this.r3 = null; return false; }
   }
+  private wholeCity() { const e = this.sim.world.city.meta.extent, v = this.vp; this.goTo((e.minX + e.maxX) / 2, (e.minY + e.maxY) / 2, Math.min(v.w / (e.maxX - e.minX), v.h / (e.maxY - e.minY)) * 0.95); }
+  /** retângulos da interface: ali não vai nome de rua */
+  private covered() { return [...['hora', 'pico', 'dir', 'ferr', 'fita', 'cam', 'vista', 'painel', 'attr', 'doca', 'aviso'].map((id) => $(id)), ...$('pins').children].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0).map((r) => [r.left, r.top, r.right, r.bottom]); }
 
-  private showBuilding(h: { cell: BuildingCell; b: number }) {
-    const { cell: c, b } = h, box = $('road'), nm = this.store.name(c, b), e = c.heightSrc[b];
-    const area = ringArea(c, b), lot = this.lots.areaAt(c.cx + (c.box[b * 4] + c.box[b * 4 + 2]) / 2, c.cy + (c.box[b * 4 + 1] + c.box[b * 4 + 3]) / 2);
-    box.style.display = 'block'; box.innerHTML = '';
-    const t = document.createElement('b'); t.textContent = nm || 'Prédio'; box.append(t); // nome vem do OSM: texto, nunca HTML
-    const kv = (k: string, v: string) => { const d = document.createElement('div'); d.className = 'kv'; const a = document.createElement('span'), z = document.createElement('b'); a.textContent = k; z.textContent = v; z.style.textAlign = 'right'; d.append(a, z); box.append(d); };
-    kv('Altura', `${e === 0 ? '' : '~'}${c.height[b].toLocaleString('pt-BR')} m`); kv('Origem da altura', HEIGHT_SRC[e]); kv('Uso', USES[c.use[b]]); kv('Área do contorno', fmt(area) + ' m²'); if (lot) kv('Área do lote', fmt(lot) + ' m²'); kv('Contorno', GEOM_SRC[c.geomSrc[b]]);
-    if (matchMedia('(max-width: 760px)').matches && !$('left').classList.contains('open')) $('pbL').click();
+  // ---------------- deixar o tempo passar ----------------
+  /** hora (s) em que a passagem de tempo para; 0 = tempo normal */
+  until = 0; private from = 0;
+  /** a próxima medida entre os chamados com obra feita */
+  get nextStop(): [number, string] | null { const M = this.mandate; return M.on ? M.open.filter((c) => M.acted(c)).map((c) => this.skipTo(c)).sort((a, b) => a[0] - b[0])[0] ?? null : null; }
+  private skipTo(c: Call): [number, string] {
+    const k = this.sim.engine.clock, work = (n: number) => { while (n % 7 > 4) n++; return n; };
+    if (c.kind === 'escola') return [(k.day + 1) * 86400 + 120, 'Passar até a meia-noite'];
+    if (c.kind === 'onibus') { const n = work(k.hour < 6 ? k.day : k.day + 1); return [(n + 1) * 86400 + 120, `Passar até o fim de ${WDL[n % 7]}`]; }
+    const n = work(k.hour < 9 ? k.day : k.day + 1); return [n * 86400 + 9 * 3600 + 120, n === k.day ? 'Ver a manhã' : `Passar até ${WDL[n % 7]}, 9h`];
   }
-
+  private skip(t: number) { this.dismiss(); this.setSpeed(300); this.until = t; this.from = this.sim.engine.clock.t; this.advance(); }
+  /** enquanto o tempo passa sozinho: hora de chegada, progresso e um botão para parar */
+  private advance() {
+    const on = this.until > 0; document.body.classList.toggle('passando', on); if (!on) return; const k = this.sim.engine.clock; if (k.t >= this.until) { this.setSpeed(0); return this.panels(); }
+    const h = Math.floor((this.until % 86400) / 3600), d = Math.floor(this.until / 86400), p = (k.t - this.from) / (this.until - this.from);
+    patch($('passando'), `<span>Simulando até ${h ? `${WDL[d % 7]}, ${h}h` : 'a meia-noite'}<span class="barra"><i style="width:${Math.round(p * 100)}%"></i></span></span>${btn('parar', 'Parar', 'am')}`);
+  }
   private resize() {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    this.renderer?.resize(window.innerWidth, window.innerHeight, dpr);
-    this.r3?.resize(window.innerWidth, window.innerHeight, dpr);
-    this.vp.w = window.innerWidth; this.vp.h = window.innerHeight; this.vp.version++;
+    this.labels.resize(window.innerWidth, window.innerHeight, dpr); this.r3?.resize(window.innerWidth, window.innerHeight, dpr);
+    this.vp.w = window.innerWidth; this.vp.h = window.innerHeight; this.vp.version++; this.fit(true);
   }
 
-  setSpeed(s: number) {
-    const e = this.sim.engine;
-    if (s === 0) { e.clock.paused = true; } else { e.clock.paused = false; e.setSpeed(s); }
-    document.querySelectorAll<HTMLButtonElement>('#speeds .btn').forEach((b) => b.classList.toggle('on', parseInt(b.dataset.s!) === (e.clock.paused ? 0 : e.clock.speed)));
+  // ---------------- ferramentas ----------------
+  setSpeed(s: number) { const e = this.sim.engine; this.until = 0; if (s === 0) e.clock.paused = true; else { e.clock.paused = false; e.setSpeed(s); } this.speeds(); if (!s) this.advance(); }
+  private speeds() { const c = this.sim.engine.clock; document.querySelectorAll<HTMLElement>('#vel button').forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.act!.slice(4) === (c.paused ? 0 : c.speed)))); }
+  kmh(l: number) { const g = this.sim.world.graph; return Math.round((g.eVf[g.linkFwd[l]] * 3.6) / 0.85); }
+
+  private clearSel() { const s = this.state; s.selectedLink = s.hoverLink = -1; s.selectedNodes = []; s.hoverNodes = []; s.ghost = null; this.building = null; this.r3?.select(null); }
+  private setTool(t: Tool) {
+    this.tool = t; this.clearSel(); this.state.draftStops = []; this.hint = ''; this.buildTools();
+    if (t.startsWith('service')) { this.state.coverageType = +t.slice(7); this.vp.version++; this.buildLayers(); }
+    this.ribbon(); this.buildDock();
   }
-
-  private setTool(t: Tool, help: string) {
-    this.tool = t; this.state.draftStops = []; this.state.ghost = null;
-    document.querySelectorAll<HTMLButtonElement>('#tools .btn').forEach((b) => b.classList.toggle('on', b.dataset.tool === t));
-    $('help').textContent = help;
-    if (t === 'bus') this.renderBusControls(); else if (t !== 'inspect') this.state.selectedLink = -1;
-    if (t !== 'inspect') $('road').style.display = 'none';
+  /** só as ferramentas já apresentadas */
+  private tools() { return TOOLS.filter(([id]) => !NEEDS[id] || this.mandate.can(NEEDS[id]!)); }
+  private buildTools() {
+    const T = this.tools(); patch($('ferr'), T.map(([id, n], i) => `<li style="--i:${i}"><button class="peca" data-act="ferr:${id}" title="${n} (tecla ${i + 1})" aria-pressed="${id === this.tool}">${icon(id as Icon)}<span class="t nome">${n}</span><kbd>${i + 1}</kbd></button></li>`).join('') + (this.mandate.guided && this.mandate.s.queue.length ? `<li class="vem" style="--i:${T.length}">Mais ferramentas chegam com os próximos chamados.</li>` : ''));
   }
-
-  private worldAt(sx: number, sy: number): [number, number] { return this.is3d && this.r3 ? this.r3.ground(sx, sy) : [this.vp.toWorldX(sx), this.vp.toWorldY(sy)]; }
-
+  /** fita de instrução; na linha de ônibus, também os controles */
+  private ribbon() {
+    const [, name, help] = TOOLS.find((t) => t[0] === this.tool)!, n = this.state.draftStops.length;
+    const body = this.tool !== 'bus' ? `<span>${this.hint || help}</span>` : `<span>${n < 2 ? `Toque em 2 ou mais pontos do mapa${n ? ' (1 marcado)' : ''}.` : `${n} paradas, ida e volta, a cada <b>${this.headway} min</b>. Criar custa ${money(FISCAL.busLineBuild)}.`}</span>${n ? `<span class="ctl">${n > 1 ? btn('hw:-1', '−1 min', 'sec', this.headway <= 3) + btn('hw:1', '+1 min', 'sec', this.headway >= 60) + btn('cria', 'Criar linha') : ''}${btn('limpa', 'Limpar', 'sec')}</span>` : ''}`;
+    patch($('fita'), `<span class="t">${name}</span>${body}`);
+  }
   private hover(sx: number, sy: number) {
-    const [x, y] = this.worldAt(sx, sy);
-    const g = this.sim.world.graph;
-    this.state.hoverLink = this.tool === 'inspect' || this.tool === 'close' ? g.nearestLink(x, y, 14 / this.vp.k) : -1;
-    this.state.ghost = this.tool.startsWith('service') ? { x, y, type: parseInt(this.tool.slice(7)) } : null;
+    const [x, y] = this.worldAt(sx, sy), g = this.sim.world.graph, s = this.state;
+    s.hoverLink = this.tool === 'inspect' || this.tool === 'close' ? g.nearestLink(x, y, 14 / this.vp.k) : -1;
+    s.hoverNodes = this.tool === 'signal' ? this.junctionAt(x, y) : [];
+    s.ghost = this.tool.startsWith('service') ? { x, y, type: +this.tool.slice(7) } : null;
   }
-
   private click(sx: number, sy: number) {
-    const [x, y] = this.worldAt(sx, sy);
-    const w = this.sim.world, g = w.graph;
+    const B = document.body.classList; if (B.contains('leque') || B.contains('camadas')) { B.remove('leque', 'camadas'); return this.buildDock(); }
+    const [x, y] = this.worldAt(sx, sy), g = this.sim.world.graph, s = this.state;
     if (this.tool === 'inspect') {
-      if (this.is3d && this.r3) { const h = this.r3.pickBuilding(sx, sy); this.r3.select(h); if (h) { this.state.selectedLink = -1; this.showBuilding(h); return; } }
-      const l = g.nearestLink(x, y, 14 / this.vp.k);
-      this.state.selectedLink = l; this.renderRoad();
+      this.clearSel();
+      if (this.r3) { const h = this.r3.pickBuilding(sx, sy); this.r3.select(h); if (h) { this.building = h; this.openPanel('predio'); return this.keepVisible(x, y); } }
+      s.selectedLink = g.nearestLink(x, y, 14 / this.vp.k); if (s.selectedLink < 0) return this.close(); this.openPanel('via'); this.keepVisible(x, y);
     } else if (this.tool === 'close') {
-      const l = g.nearestLink(x, y, 14 / this.vp.k);
-      if (l >= 0) { this.iv.toggleRoad(l, 1500); this.state.selectedLink = l; this.vp.version++; }
+      const l = g.nearestLink(x, y, 14 / this.vp.k); if (l < 0) return; const r = this.iv.toggleRoad(l, 1500); this.vp.version++;
+      this.tell(r, r.closed ? 'Via fechada' : 'Via reaberta', `${esc(g.name(l))}. ${r.closed ? `Custa ${money(FISCAL.closedPerDay)} por dia. ` : ''}Os motoristas já estão refazendo a rota.`);
+    } else if (this.tool === 'signal') {
+      s.selectedNodes = this.junctionAt(x, y); this.hint = s.selectedNodes.length ? '' : 'Não há cruzamento aqui. Toque mais perto de uma esquina.'; this.ribbon();
+      if (s.selectedNodes.length) { this.openPanel('cruz'); this.keepVisible(x, y); } else this.close();
     } else if (this.tool === 'bus') {
-      const n = g.nearestNode(x, y, 400);
-      if (n >= 0) { this.state.draftStops.push([g.nodeX[n], g.nodeY[n]]); this.renderBusControls(); }
-    } else if (this.tool.startsWith('service')) {
-      const type = parseInt(this.tool.slice(7));
-      const r = this.iv.addFacility(type, x, y);
-      $('help').innerHTML = `<b>${SERVICE_LABEL[type]}</b> construída. Cobertura da cidade: ${(r.before * 100).toFixed(1)}% → <b>${(r.after * 100).toFixed(1)}%</b>. Use a camada “Cobertura” para ver.`;
-      this.vp.version++;
+      const n = g.nearestNode(x, y, 400); if (n >= 0) { s.draftStops.push([g.nodeX[n], g.nodeY[n]]); this.ribbon(); }
+    } else {
+      if (this.panel && this.panel !== 'pedido' && this.mobile) return this.close();
+      const c = this.call, far = c?.status === 'aberto' && c.service >= 0 && Math.hypot(c.x - x, c.y - y) > (c.kind === 'escola' ? 1500 : RULES.covRadius); if (far) return this.note({ title: 'Longe do pedido', text: 'Toque no losango amarelo para construir no lugar certo.', secs: 6 }, true);
+      this.build(+this.tool.slice(7), x, y);
     }
   }
+  /** constrói e mostra o efeito no lugar pedido; depois larga a ferramenta, para o próximo toque não gastar de novo */
+  private build(type: number, x: number, y: number) {
+    const c = this.call, r = this.iv.addFacility(type, x, y), n = SERVICE_LABEL[type]; this.vp.version++; if (!r.ok) return this.tell(r);
+    if (c?.status === 'resolvido') this.iv.last = null; /* já valeu pontos: não volta atrás */ else this.tell(r, `${n}: obra pronta`, `Custou ${money(r.cost)}. ${type === 0 ? 'Os alunos chegam à meia-noite.' : `Na cidade toda, ${n.toLowerCase()} a pé: ${pct(r.before!, 1)} → ${pct(r.after!, 1)}.`}${this.played && !c && this.mandate.on ? ' A aprovação só muda no balanço de domingo.' : ''}`);
+    if (c && (c.status === 'resolvido' || this.mandate.acted(c))) { this.tool = 'inspect'; this.state.ghost = null; this.buildTools(); this.ribbon(); this.buildDock(); } this.panels();
+  }
+  private junctionAt(x: number, y: number): number[] { const n = this.sim.world.graph.nearestJunction(x, y, Math.max(15, Math.min(200, 22 / this.vp.k))); return n < 0 ? [] : this.sim.world.traffic.nodes.nodesAt(n); }
 
-  private renderBusControls() {
-    const n = this.state.draftStops.length;
-    $('help').innerHTML = `Linha de ônibus: ${n} parada(s). Clique no mapa para adicionar. <br/>Intervalo (min): <input id="hw" type="number" value="10" min="3" max="60" style="width:50px"/> <button class="btn" id="mk">Criar linha</button> <button class="btn" id="cl">Limpar</button>`;
-    $('mk').onclick = () => {
-      if (this.state.draftStops.length < 2) return;
-      const id = this.iv.addBusLine(this.state.draftStops, parseInt(($('hw') as HTMLInputElement).value) || 10);
-      this.state.draftStops = []; this.renderBusControls();
-      $('help').innerHTML += id < 0 ? '<br/><b style="color:#ff5d6c">Não foi possível conectar as paradas.</b>' : '<br/><b style="color:#7dd87d">Linha criada!</b>';
-      this.vp.version++;
-    };
-    $('cl').onclick = () => { this.state.draftStops = []; this.renderBusControls(); };
+  /** conta o resultado de uma ação: recusa explicada, ou feito com "Desfazer" */
+  private tell(r: Result, title = 'Feito', text = '') {
+    if (!r.ok) this.note({ title: 'Não dá', text: r.why, secs: 6 }, true);
+    else this.note({ title, text: text || `${esc(this.iv.last?.label ?? '')}. ${r.cost ? `Custou ${money(r.cost)}.` : 'Sem custo.'}`, cls: 'ok', secs: UNDO_S, undo: true }, true);
+    this.panels();
+  }
+  /** espera do cruzamento antes da última mexida do jogador, e o instante dela, por nó */
+  readonly before = new Map<number, { wait: number; by: number[]; at: string }>(); readonly touched = new Map<number, number>();
+  private signal(go: () => Result) {
+    const T = this.sim.world.traffic, N = T.nodes, ns = this.state.selectedNodes, c = this.sim.engine.clock, s = N.at[ns[0]], v = { wait: T.meanWait(s >= 0 ? N.approaches[s] : N.entering(ns)), by: sidesOf(this.sim.world, ns).map((z) => T.meanWait(z.edges)), at: `${WD[c.weekday]} ${this.hm()}` };
+    const g0 = s >= 0 ? N.mainGreen(s) : 0, r = go(), s1 = N.at[ns[0]], d = r.ok && s >= 0 && s1 >= 0 ? Math.round(N.mainGreen(s1) - g0) : 0; if (r.ok) { if (!ns.some((n) => this.before.has(n))) for (const n of ns) this.before.set(n, v); this.state.selectedNodes = N.nodesAt(ns[0]); for (const n of new Set([...ns, ...this.state.selectedNodes])) this.touched.set(n, c.t); this.vp.version++; }
+    if (d && this.mobile) { this.iv.last = null; this.panels(); } // no celular o aviso taparia o cruzamento; o botão da outra via desfaz
+    else if (d) this.tell(r, d > 0 ? 'Mais tempo para A' : 'Mais tempo para B', `${d > 0 ? 'A' : 'B'} ganhou ${Math.abs(d)} s. ${d > 0 ? 'B' : 'A'} perdeu ${Math.abs(d)} s.`); else this.tell(r);
   }
 
-  private renderRoad() {
-    const box = $('road'), l = this.state.selectedLink, g = this.sim.world.graph, t = this.sim.world.traffic;
-    if (l < 0) { box.style.display = 'none'; return; }
-    box.style.display = 'block';
-    const e = g.linkFwd[l], eb = g.linkBwd[l];
-    const closed = g.closed[e] === 1;
-    const flow = Math.round(t.inflow[e] + (eb >= 0 ? t.inflow[eb] : 0));
-    const v = (t.vNow[e] * 3.6).toFixed(0);
-    box.innerHTML = `<b>${g.name(l)}</b> <small>${ROAD_CLASSES[g.data.cls[l]]}</small>
-      <div class="kv"><span>Extensão</span><b>${g.data.len[l].toFixed(0)} m</b></div>
-      <div class="kv"><span>Sentidos</span><b>${eb >= 0 ? 'mão dupla' : 'mão única'}</b></div>
-      <div class="kv"><span>Faixas/sentido</span><b>${g.eLanes[e]}</b></div>
-      <div class="kv"><span>Vel. livre / agora</span><b>${(g.eVf[e] * 3.6 / 0.85).toFixed(0)} / ${v} km/h</b></div>
-      <div class="kv"><span>Fluxo (veic/h)</span><b>${fmt(flow)}</b></div>
-      ${[e, eb].filter((x) => x >= 0).map((x) => this.edgeInfo(x, eb >= 0)).join('')}
-      <div style="margin-top:6px;display:flex;gap:4px;flex-wrap:wrap">
-        <button class="btn" id="rc">${closed ? 'Reabrir' : 'Fechar'} via</button>
-        <button class="btn" id="rv-">Vel −10</button><button class="btn" id="rv+">Vel +10</button>
-        <button class="btn" id="rl-">Faixa −1</button><button class="btn" id="rl+">Faixa +1</button></div>`;
-    const kmh = () => Math.round((g.eVf[e] * 3.6) / 0.85);
-    $('rc').onclick = () => { this.iv.toggleRoad(l); this.vp.version++; this.renderRoad(); };
-    $('rv-').onclick = () => { this.iv.setSpeed(l, Math.max(10, kmh() - 10)); this.renderRoad(); };
-    $('rv+').onclick = () => { this.iv.setSpeed(l, Math.min(110, kmh() + 10)); this.renderRoad(); };
-    $('rl-').onclick = () => { this.iv.setLanes(l, g.eLanes[e] - 1); this.renderRoad(); };
-    $('rl+').onclick = () => { this.iv.setLanes(l, g.eLanes[e] + 1); this.renderRoad(); };
+  // ---------------- avisos: um por vez ----------------
+  private notes: Note[] = []; private noteT = 0; private noteOn = false;
+  private note(n: Note, now = false) { if (now) { this.notes.unshift(n); this.showNote(); } else { this.notes.push(n); if (this.notes.length > 4) this.notes.splice(1, 1); if (!this.noteOn) this.showNote(); } }
+  private showNote() {
+    const a = $('aviso'), n = this.notes.shift(); clearTimeout(this.noteT); if (this.tut.on) { this.notes.length = 0; a.className = 'peca'; this.noteOn = false; return; } this.noteOn = !!n; a.className = 'peca'; if (!n?.undo) this.iv.last = null; if (!n) return;
+    a.innerHTML = `<span class="t">${n.title}</span><p>${n.text}</p>${n.undo && this.iv.last ? `<div class="bts">${btn('desfaz', 'Desfazer')}</div>` : n.act ? `<div class="bts">${btn(n.act[0], n.act[1])}</div>` : ''}<button class="xis" data-act="xis" aria-label="Dispensar aviso">${icon('x')}</button>`;
+    void a.offsetWidth; a.className = `peca on ${n.cls ?? ''}`; if (!n.stay) this.noteT = window.setTimeout(() => this.showNote(), (n.secs ?? 7) * 1000);
   }
+  private dismiss() { this.showNote(); }
 
-  /** controle do cruzamento e fila de um sentido da via */
-  private edgeInfo(e: number, two: boolean) {
-    const g = this.sim.world.graph, T = this.sim.world.traffic, N = T.nodes, a = Math.atan2(g.nodeY[g.eTo[e]] - g.nodeY[g.eFrom[e]], g.nodeX[g.eTo[e]] - g.nodeX[g.eFrom[e]]);
-    const dir = two ? ' ' + ['→', '↗', '↑', '↖', '←', '↙', '↓', '↘'][(Math.round(a / (Math.PI / 4)) + 8) % 8] : '';
-    const ctl = N.sig[e] >= 0 ? `semáforo, verde ${N.green(e).toFixed(0)} de ${CYCLE_S} s` : N.inner[e] ? 'dentro do cruzamento' : N.yields(e) ? 'dá a preferência' : 'preferencial';
-    const m = Math.min(g.eLen[e], (T.queued[e] * JAM_M) / g.eLanes[e]);
-    return `<div class="kv"><span>Cruzamento${dir}</span><b>${ctl}</b></div><div class="kv"><span>Fila${dir}</span><b>${T.queued[e] >= 1 ? `${fmt(T.queued[e])} carros (${m.toFixed(0)} m)${T.spill[e] > 0 ? ' · barrada à frente' : ''}` : 'sem fila'}</b></div>`;
-  }
-
-  private logIntervention(label: string) {
-    const t = this.sim.engine.clock;
-    const d = document.createElement('div');
-    d.textContent = `dia ${t.day + 1} ${String(Math.floor(t.hour)).padStart(2, '0')}:${String(Math.floor((t.hour % 1) * 60)).padStart(2, '0')} — ${label}`;
-    const log = $('log');
-    if (this.logLen++ === 0) log.innerHTML = '';
-    log.prepend(d);
-  }
-
-  private buildLegend() {
-    const L = $('legend');
-    const bc = ($('bcolor') as HTMLSelectElement).value;
-    if (this.is3d && bc !== 'realista') {
-      const sw = (c: string, t: string) => `<span><i style="background:${c}"></i>${t}</span>`;
-      L.innerHTML = bc === 'uso' ? USES.map((u, i) => sw(['#e8c77a', '#5b8def', '#f08a3c', '#a06bd0', '#38b2ac', '#ef5b6a', '#d6d05a', '#8b93a1'][i], u)).join('')
-        : bc === 'origem' ? 'Altura: ' + HEIGHT_SRC.map((u, i) => sw(['#3fbf7f', '#4da3ff', '#f2b544', '#e0566a'][i], u)).join('') : sw('#38649e', 'baixo') + sw('#9fc060', 'médio') + sw('#fb9a40', 'torre');
-      return;
+  private speedBack = 60;
+  private onCall(id: number, status: Call['status'] | 'medido') {
+    const m = this.mandate, k = this.sim.engine.clock, c = m.s.calls.find((c) => c.id === id); if (!c) return; const x = callText(this.sim.world, c), name = esc(c.kind === 'transito' ? `${x.title}, ${x.place[0].toLowerCase()}${x.place.slice(1)}` : `${x.title}: ${x.place}`);
+    if (status === 'aberto') {
+      if (!m.rules.weeks || !m.on || this.tut.on) return; if (!k.paused) this.setSpeed(0);
+      queueMicrotask(() => { if (this.panel !== 'cruz' && this.panel !== 'pedido' && !this.tut.on) this.openPanel('chamados'); }); return;
     }
-    const rampHtml = '<i style="background:linear-gradient(90deg,rgb(30,40,90),rgb(255,230,60),rgb(255,60,30));width:70px"></i>';
-    if (this.state.layer === 'trafego') L.innerHTML = ['#3b4252:fluido', '#9ccf5b:leve', '#f2d544:moderado', '#f28a2e:lento', '#e63946:congestionado', '#8b0a1a:parado'].map((s) => `<span><i style="background:${s.split(':')[0]}"></i>${s.split(':')[1]}</span>`).join('') + '<span style="color:#fff">▪ carro</span><span style="color:#5ee7ff">▪ a pé</span><span style="color:#ff4fd8">▪ ônibus</span>';
-    else if (this.state.layer === 'populacao') L.innerHTML = `baixa ${rampHtml} alta densidade (hab/ha)`;
-    else if (this.state.layer === 'cobertura') L.innerHTML = `coberto ${rampHtml} sem cobertura (≤8–10 min)`;
-    else L.innerHTML = `atrativo ${rampHtml} pouco atrativo`;
+    if (status === 'medido') {
+      if (!m.on || !m.acted(c)) return; // sem obra, não há o que contar
+      if (c.lesson) this.setSpeed(0);
+      if (c.kind === 'transito' && c.now <= c.goal) return this.note({ title: 'Uma manhã na meta', text: `${name}: espera de ${secs(c.now, c.goal)}. Falta mais uma manhã assim.`, cls: 'ok', secs: 8 });
+      const [now, goal] = c.kind === 'onibus' ? [`${num(c.now)} embarques`, num(c.goal)] : [`espera de ${secs(c.now, c.goal)}`, secs(c.goal, c.goal)];
+      return this.note({ title: 'Ainda não chegou lá', text: `${name}: ${now}. A meta é ${goal}. Mude mais alguma coisa e tente de novo.`, stay: true, act: [`chamado:${c.id}`, 'Voltar ao chamado'] });
+    }
+    if (status === 'vencido') return this.note({ title: 'Prazo vencido', text: `${name}. ${m.loss(c) ? `−${m.loss(c)} de aprovação.` : 'Este pedido não tira aprovação.'}`, secs: 7 });
+    if (m.rules.weeks) this.setSpeed(0); const [was, now] = figures(c); this.news.push([c.id, `${name}: ${was} → ${now}.`, m.gain(c)]); if (this.news.length === 1) queueMicrotask(() => this.report());
+  }
+  private news: [number, string, number][] = [];
+  /** vários pedidos resolvidos na mesma hora viram um aviso só, que fica até o toque; se o painel do pedido está aberto, ele já conta */
+  private report() {
+    const L = this.news.splice(0); if (this.tut.on || (L.length === 1 && L[0][0] === this.callId && (this.panel === 'pedido' || this.panel === 'cruz'))) return this.panels();
+    this.note({ title: L.length > 1 ? `${L.length} pedidos resolvidos` : 'Pedido resolvido', text: `${L.map((x) => x[1]).join('<br>')}<br><b>+${L.reduce((a, x) => a + x[2], 0)} de aprovação</b>`, cls: 'ok', stay: true, act: ['aba:chamados', 'Ver os pedidos'] });
+  }
+  private onWork(i: number) {
+    const k = this.mandate.s.works[i]; if (!k || this.mandate.s.calls.some((c) => c.nodes.some((n) => k.nodes.includes(n)))) return; // o pedido já contou o resultado; o placar fica em Obras
+    const d = k.after - k.before;
+    this.note({ title: d < -0.5 ? 'A obra funcionou' : d > 0.5 ? 'A obra piorou' : 'A obra não mudou nada', text: `${esc(k.label)}. Espera no pico: ${sec(k.before)} → ${sec(k.after)}.${k.worst ? ` Quem perdeu: ${esc(k.worst.label)}, ${sec(k.worst.before)} → ${sec(k.worst.after)}.` : ''}`, cls: d > 0.5 ? '' : 'ok', secs: 9, act: ['aba:obras', 'Ver obras'] });
+  }
+  /** virada de semana: pausa para o jogador escolher */
+  private onWeek() { queueMicrotask(() => { if (!this.mandate.on) return; const c = this.sim.engine.clock; if (!c.paused) this.speedBack = c.speed; this.setSpeed(0); this.openPanel('chamados'); }); }
+  private onEnd() { queueMicrotask(() => { this.setSpeed(0); this.close(); this.showEnd(); }); }
+
+  // ---------------- painel ----------------
+  /** chamado em foco no mapa */
+  private get call() { return this.mandate.s.calls.find((c) => c.id === this.callId); }
+  private unfocus() { this.callId = -1; this.state.zone = null; this.state.line = -1; this.more = this.tip = false; }
+  openPanel(p: Panel) {
+    if (p !== 'pedido' && p !== 'cruz') this.unfocus();
+    const fresh = this.panel !== p, group = tabsOf(p) && tabsOf(this.panel) === tabsOf(p), el = $('painel'); this.panel = p; document.body.classList.remove('leque', 'camadas'); document.body.classList.add('painel');
+    if (p !== 'cruz') this.state.selectedNodes = []; if (p !== 'via') this.state.selectedLink = -1; if (p !== 'predio' && this.building) { this.building = null; this.r3?.select(null); }
+    if (!group || !fresh) { el.classList.remove('on'); void el.offsetWidth; } el.classList.add('on'); this.panels(); if (fresh) $('corpo').scrollTop = 0;
+  }
+  close() { if (this.panel === 'pedido') { this.unfocus(); this.state.layer = 'trafego'; this.vp.version++; this.buildLayers(); } if (this.panel === 'cruz' || this.panel === 'via' || this.panel === 'predio') this.clearSel(); this.panel = null; $('painel').classList.remove('on'); document.body.classList.remove('painel'); this.buildDock(); }
+
+  /** a fonte variável estreita até caber: nome comprido não quebra nem é cortado */
+  private fits = ''; private fitted: string[] = [];
+  private fit(force = false) {
+    const cab = $('cab'), els = [...cab.querySelectorAll<HTMLElement>('.aj')], key = els.map((e) => e.textContent).join('|');
+    if (!force && key === this.fits) { els.forEach((e, i) => { if (e.style.cssText !== this.fitted[i]) e.style.cssText = this.fitted[i]; }); return; }
+    if (!cab.clientWidth) return; this.fits = key;
+    const max = this.mobile && cab.querySelector('.x') ? (cab.clientWidth - 112) / 2 : cab.clientWidth - 92;
+    for (const e of els) { let w = this.mobile ? 84 : 104, z = 0; e.style.cssText = ''; const size = parseFloat(getComputedStyle(e).fontSize); do { e.style.fontStretch = w + '%'; if (w <= 50) e.style.fontSize = size - ++z * 1.5 + 'px'; else w -= 6; } while (z < 8 && e.getBoundingClientRect().width > max); }
+    this.fitted = els.map((e) => e.style.cssText);
   }
 
-  /** chamado a cada frame */
+  /** vai até o lugar do chamado com a ferramenta certa na mão */
+  private goCall(c: Call) {
+    if (c.lesson === 'verde' && c.status === 'aberto' && !this.mandate.acted(c) && !this.tut.on) return this.tut.train(() => this.showCall(c)); this.showCall(c);
+  }
+  private showCall(c: Call) {
+    this.notes.length = 0; this.dismiss(); $('corpo').scrollTop = 0; /* o aviso era do pedido anterior, e cobre o mapa */ this.unfocus(); const m = this.mobile, s = this.state, live = c.status === 'aberto' && !this.mandate.acted(c), v = this.vp;
+    this.setTool(c.kind === 'transito' ? 'signal' : live && c.kind !== 'onibus' ? (`service${c.service}` as Tool) : 'inspect'); this.callId = c.id; this.act(c.kind === 'cobertura' ? 'camada:cobertura' : 'camada:trafego');
+    if (c.kind === 'transito') { s.selectedNodes = this.sim.world.traffic.nodes.nodesAt(c.nodes[0]); this.openPanel('cruz'); return this.goTo(c.x, c.y, m ? 1.1 : 1.5, 42); }
+    this.openPanel('pedido');
+    if (c.kind === 'onibus') {
+      const { stopX: X, stopY: Y } = this.sim.world.transit.lines[c.line!], x0 = Math.min(...X), x1 = Math.max(...X), y0 = Math.min(...Y), y1 = Math.max(...Y); s.line = c.line!;
+      return this.goTo((x0 + x1) / 2, (y0 + y1) / 2, Math.max(0.04, Math.min((v.w * (m ? 0.8 : 0.5)) / (x1 - x0), (v.h * (m ? 0.3 : 0.65)) / (y1 - y0))), 20);
+    }
+    if (c.kind === 'cobertura') s.zone = { x: c.x, y: c.y, r: RULES.covRadius };
+    this.goTo(c.x, c.y, c.kind === 'escola' ? (m ? 0.35 : 0.7) : m ? 0.22 : 0.42, 32);
+  }
+
+  // ---------------- telas cheias ----------------
+  showStart(again = false) {
+    this.setSpeed(0); this.close(); const t = $('tela');
+    t.innerHTML = `<div class="dentro"><h1 class="t">Maringá<span>é sua</span></h1><p class="sub">Ruas, prédios e moradores reais. O trânsito e as consequências são simulados.</p>${SCENARIOS.map((s, i) => `<button class="peca op" style="--i:${i}" data-act="partida:${s.id}"><span class="t">${s.name}</span><small>${s.text}</small></button>`).join('')}<p class="pe">${again ? '<button data-act="voltar">Voltar ao jogo</button>' : ''}<button data-act="carregar">Carregar jogo salvo</button></p></div>`;
+    t.classList.add('on'); t.scrollTop = 0; if (!this.mobile) t.querySelector<HTMLElement>('.op')!.focus({ preventScroll: true });
+  }
+  hideStart() { $('tela').classList.remove('on'); }
+  private showEnd() {
+    const s = this.mandate.s, [a, b] = END[s.outcome!], t = $('tela');
+    t.innerHTML = `<div class="dentro"><h1 class="t menor">${a}</h1><p class="sub">${b}${this.mandate.rules.busShare ? ` Ônibus: ${pct(s.busShare, 1)} das viagens, meta ${pct(this.mandate.rules.busShare)}.` : ''}</p><div class="res">${big(num(s.approval), '%', 'de aprovação', `Dia ${s.ended}${s.weeks.length ? `. Balanço da última semana: ${s.weeks.at(-1)!.total > 0 ? '+' : ''}${num(s.weeks.at(-1)!.total)}` : ''}`)}${compareTable(this)}</div><div class="bts">${btn('nova', 'Nova partida', 'am')}${btn('cartao', 'Baixar cartão')}${btn('voltar', 'Continuar sem mandato')}</div></div>`;
+    t.classList.add('on'); t.scrollTop = 0; if (!this.mobile) t.querySelector<HTMLElement>('.bt')!.focus({ preventScroll: true });
+  }
+  /** começo da partida: primeiro chamado na tela, jogo pausado esperando a decisão */
+  begin() { this.hideStart(); this.setSpeed(0); this.panels(); const c = this.mandate.open[0]; if (!c) return; this.speedBack = 60; if (this.mandate.rules.weeks && !tutorialSeen()) { this.goTo(c.x, c.y, 0.35, 45); return this.tut.start(); } this.openPanel('chamados'); this.goTo(c.x, c.y, 0.5, 45); }
+
+  // ---------------- HUD ----------------
+  private buildDock() {
+    if (!this.sim) return; const p = this.panel, B = document.body.classList, n = this.played ? waiting(this).length : 0, g = tabsOf(p);
+    patch($('doca'), `<button class="peca" data-act="leque" aria-expanded="${B.contains('leque')}">${icon(this.tool as Icon)}Ferramentas</button><button class="peca" data-act="camadas" aria-expanded="${B.contains('camadas')}">${icon('layers')}Camadas</button>${this.played ? `<button class="peca" data-act="${g === 'mandato' ? 'fechar' : 'aba:chamados'}" aria-expanded="${g === 'mandato'}">${icon('flag')}Mandato${n ? `<i>${n}</i>` : ''}</button>` : ''}<button class="peca" data-act="${g === 'cidade' ? 'fechar' : 'aba:transito'}" aria-expanded="${g === 'cidade'}">${icon('city')}Cidade</button>`);
+  }
+  private buildLayers() {
+    const s = this.state, sw = (c: string, t: string) => `<span><i style="background:${c}"></i>${t}</span>`, ramp = '<i class="rampa"></i>', bc = this.bcolor;
+    const L = bc !== 'realista' ? (bc === 'uso' ? USES.map((u, i) => sw(['#e8c77a', '#5b8def', '#f08a3c', '#a06bd0', '#38b2ac', '#ef5b6a', '#d6d05a', '#8b93a1'][i], u)).join('') : bc === 'origem' ? HEIGHT_SRC.map((u, i) => sw(['#3fbf7f', '#4da3ff', '#f2b544', '#e0566a'][i], u)).join('') : sw('#38649e', 'baixo') + sw('#9fc060', 'médio') + sw('#fb9a40', 'torre'))
+      : s.layer === 'trafego' ? [['#9ccf5b', 'leve'], ['#f2d544', 'moderado'], ['#f28a2e', 'lento'], ['#e63946', 'congestionado'], ['#8b0a1a', 'parado'], ['#ff4fd8', 'ônibus']].map(([c, t]) => sw(c, t)).join('')
+      : s.layer === 'populacao' ? `<span>baixa${ramp}alta (hab/ha)</span>` : s.layer === 'cobertura' ? `<span>${SERVICE_LABEL[s.coverageType]} a pé: coberto${ramp}sem cobertura</span>` : `<span>atrativo${ramp}pouco atrativo</span>`;
+    patch($('cam'), LAYERS.map(([k, n]) => `<button class="peca" data-act="camada:${k}" aria-pressed="${k === s.layer}">${n}</button>`).join('') + `<div id="legenda" class="peca">${L}</div>`);
+  }
+  hm(m = this.sim.engine.clock.minuteOfDay) { return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; }
+  private when(t: number) { const d = Math.floor(t / 86400); return `Dia ${d + 1}, ${WDL[d % 7]}, ${this.hm(Math.floor((t % 86400) / 60))}`; }
+
+  /** chamado a cada quadro */
   frame() {
-    if (this.is3d && this.r3) this.r3.frame(this.state, this.sim.engine.lead); else this.renderer.frame(this.state, this.sim.engine.lead);
-    const now = performance.now();
-    if (now - this.lastPanel > 250) { this.lastPanel = now; this.panels(); }
+    this.stepGlide();
+    this.advance(); this.focusSides(); const r = this.r3, v = this.vp;
+    if (r) { r.frame(this.state, this.sim.engine.lead); this.labels.draw(`${v.version}|${r.tilt.toFixed(2)}|${r.bearing}`, v.k, v.cx, v.cy, r.project, () => this.covered(), this.mobile ? 16 : 40); }
+    this.pins(); if (this.tut.on) this.tut.frame();
+    const now = performance.now(); if (now - this.lastPanel > 250) { this.lastPanel = now; this.panels(); }
+  }
+  private sidesKey = '';
+  /** vias A e B do cruzamento aberto */
+  private focusSides() {
+    const ns = this.panel === 'cruz' ? this.state.selectedNodes : [], key = ns.join(); if (key === this.sidesKey) return; this.sidesKey = key;
+    this.sides = ns.length ? sidesOf(this.sim.world, ns) : []; this.state.sides = ns.length ? [this.sides[0]?.links ?? [], this.sides[1]?.links ?? []] : null;
+  }
+  /** chamados abertos e, no lugar em foco, as placas com os nomes */
+  private pins() {
+    const el = $('pins'), w = this.sim.world, zoom = this.sides.length > 0 || this.callId >= 0, z = this.state.zone, c = this.call, P: { x: number; y: number; h: string; stick?: boolean }[] = [];
+    if (this.played) for (const c of this.mandate.open) { const t = callText(w, c); const here = zoom && c.id === this.callId && this.tool.startsWith('service'); // no pedido aberto, tocar no losango constrói ali; os outros só marcam o lugar
+      P.push({ x: c.x, y: c.y, h: zoom && !here ? '<span class="losango"><i></i></span>' : `<button class="${zoom ? 'losango' : 'peca t'}" data-act="${here ? 'aqui' : 'chamado'}:${c.id}" aria-label="${here ? 'Construir aqui' : `Chamado: ${esc(`${t.title}, ${t.place}`)}`}">${zoom ? '<i></i>' : esc(t.pin)}</button>` }); }
+    this.sides.forEach((s, k) => P.push({ x: s.x, y: s.y, stick: true, h: `<span class="placa l${k}"><i>${k ? 'B' : 'A'}</i>${esc(s.name)}</span>` }));
+    if (z && c) P.push({ x: z.x, y: z.y + z.r, stick: true, h: `<span class="placa area">${esc(callText(w, c).place)}</span>` });
+    patch(el, P.map((p) => p.h).join('')); const box = this.panel ? $('painel') : null, right = box && !this.mobile ? box.offsetLeft : this.vp.w, bottom = box && this.mobile ? box.offsetTop : this.vp.h - 100, left = this.mobile ? 0 : 230;
+    P.forEach((p, i) => {
+      const q = this.screenAt(p.x, p.y), b = el.children[i] as HTMLElement; let off = !q || q[0] < -80 || q[1] < 0 || q[0] > this.vp.w + 80 || q[1] > this.vp.h, [x, y] = q ?? [0, 0];
+      if (p.stick && q) { const hw = b.offsetWidth / 2 + 8; off = false; x = Math.max(left + hw, Math.min(right - hw, x)); y = Math.max(this.mobile ? 124 : 100, Math.min(bottom - 24, y)); } // a placa não sai da parte visível do mapa
+      b.style.visibility = off ? 'hidden' : ''; if (!off) b.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`;
+    });
   }
 
   private panels() {
-    const { world, engine } = this.sim, m = world.metrics, s = m.snapshot(), A = world.agents, cl = engine.clock;
-    $('clock').textContent = cl.format();
-    document.querySelectorAll<HTMLButtonElement>('#speeds .btn').forEach((b) => b.classList.toggle('on', parseInt(b.dataset.s!) === (cl.paused ? 0 : cl.speed)));
-    const kv = (k: string, v: string) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`;
-    $('m-city').innerHTML = kv('População (agentes×' + A.scale + ')', fmt(s.population)) + kv('Agentes simulados', fmt(s.agents)) + kv('Viagens hoje', fmt(s.tripsToday)) + kv('Tempo médio (viagem)', s.avgTripMin.toFixed(1) + ' min')
-      + kv('Divisão modal (carro/ônibus/a pé)', `${(s.modeShare.car * 100).toFixed(0)}/${(s.modeShare.bus * 100).toFixed(0)}/${(s.modeShare.walk * 100).toFixed(0)}%`);
-    const cs = A.countByState();
-    $('m-traf').innerHTML = kv('Carros em movimento', fmt(world.traffic.carsMoving * A.scale / 1.3)) + kv('Tempo médio de carro', s.avgCarMin.toFixed(1) + ' min')
-      + kv('Vias arteriais lentas', `${m.congestedKm.toFixed(1)} / ${m.arterialKm.toFixed(0)} km`) + kv('Pessoas a pé', fmt((cs[2] + cs[3] + cs[6]) * A.scale)) + kv('Ônibus rodando / esperando', `${s.busesRunning} / ${fmt(s.waitingBus)} pess.`)
-      + kv('Filas barradas à frente', fmt(world.traffic.spillbacks)) + kv('Desvios de rota (acum.)', fmt(A.stats.rerouted));
-    this.chart(); this.peakStrip();
-    const vy = m.vsYesterday(cl.minuteOfDay);
-    const d = (a: number, b: number, unit: string, f = 1) => Number.isNaN(a) || Number.isNaN(b) ? '—' : `${a.toFixed(f)}${unit} <small>(ontem ${b.toFixed(f)}${unit}, ${a - b >= 0 ? '+' : ''}${(a - b).toFixed(f)})</small>`;
-    $('vsy').innerHTML = `<div class="kv" style="margin-top:4px"><span>Δ últ. 1 h vs ontem</span></div>${kv('Índice de cong.', d(vy.delayNow * 100, vy.delayY * 100, '%'))}${kv('Tempo médio carro', d(vy.tripNow, vy.tripY, ' min'))}`;
-    $('top-roads').innerHTML = m.topCongested(7).map((r) => `<li>${r.name} <small>${r.kmh.toFixed(0)} km/h · ${(r.ratio * 100).toFixed(0)}% do livre</small></li>`).join('') || '<small>nenhuma via em congestionamento agora</small>';
-    const bar = (label: string, v: number) => `<div class="kv"><span>${label}</span><b>${(v * 100).toFixed(0)}</b></div><div class="bar dem"><i class="${v < 0 ? 'neg' : ''}" style="width:${Math.abs(v) * 100}%"></i></div>`;
-    $('m-rci').innerHTML = bar('Residencial', s.demand.R) + bar('Comercial', s.demand.C) + bar('Industrial', s.demand.I) + `<small>Barra vermelha = demanda negativa (excesso). Empregos ${fmt(world.econ.totals.jobs)} · mão de obra ${fmt(world.econ.totals.labor)}</small>`;
-    $('m-cov').innerHTML = [0, 1, 2].map((t) => `<div class="kv"><span>${SERVICE_LABEL[t]}</span><b>${(s.coverage[t] * 100).toFixed(1)}%</b></div><div class="bar"><i style="width:${s.coverage[t] * 100}%"></i></div>`).join('');
-    $('budget').innerHTML = kv('Caixa', money(s.balance)) + kv('Receita/dia', money(s.revenueDay)) + kv('Despesa/dia', money(s.expenseDay)) + `<small>R$ ${FISCAL.transferPerCapita}/hab. de transferências + IPTU/ISS (parâmetros ilustrativos)</small>`;
-    if (this.state.selectedLink >= 0 && this.tool === 'inspect' && cl.minuteOfDay % 2 === 0 && !document.activeElement?.closest('#road')) this.renderRoad();
+    const { world: w, engine } = this.sim, cl = engine.clock, s = this.mandate.s, g = tabsOf(this.panel);
+    $('hm').textContent = this.hm(); $('wd').textContent = WD[cl.weekday]; $('dia').textContent = `dia ${cl.day + 1}`; this.speeds();
+    const n = waiting(this).length, first = this.played ? `<button class="peca" id="bman" data-act="${g === 'mandato' ? 'fechar' : 'aba:chamados'}" aria-expanded="${g === 'mandato'}"><span><small>Aprovação</small><span class="ap"><b class="t n">${num(s.approval)}%</b>${n ? `<i>${n} ${n > 1 ? 'chamados' : 'chamado'}</i>` : ''}</span></span></button>` : `<button class="peca pop" data-act="aba:servicos"><span><small>População</small><b class="t n">${num(w.agents.population)}</b></span></button>`;
+    patch($('dir'), `${first}<button class="peca" data-act="aba:contas"><span><small>Caixa</small><b class="t n">${money(w.econ.budget.balance)}</b></span></button><button class="peca" id="bcid" data-act="${g === 'cidade' ? 'fechar' : 'aba:transito'}" aria-expanded="${g === 'cidade'}"><span class="t rot">Cidade</span></button><button class="peca" id="bmenu" data-act="${this.panel === 'menu' ? 'fechar' : 'aba:menu'}" aria-expanded="${this.panel === 'menu'}" aria-label="Menu"><span class="t rot">Menu</span><svg class="larg2" width="22" height="18" viewBox="0 0 22 18" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M4 3h17M2.500 9h17M1 15h17"/></svg></button>`);
+    this.peak(); this.buildDock(); this.buildTools();
+    if ((this.panel === 'via' && this.state.selectedLink < 0) || (this.panel === 'cruz' && !this.state.selectedNodes.length) || (this.panel === 'predio' && !this.building)) return this.close();
+    if (this.panel) { const [a, b, pe = ''] = panelBody(this); patch($('cab'), a); patch($('corpo'), b); patch($('pe'), pe); this.fit(); }
   }
 
-  /** faixa fixa: sparkline do dia (hoje × ontem), marcador de agora e selo de pico */
-  private peakStrip() {
-    const cl = this.sim.engine.clock, m = this.sim.world.metrics;
-    const top = $('top').offsetHeight + 6; $('peak').style.top = top + 'px';
-    const cv = $('spark') as HTMLCanvasElement, c = cv.getContext('2d')!, W = cv.width, H = cv.height;
-    c.clearRect(0, 0, W, H);
-    const cur = m.delayIndex;
-    let max = 0.06;
-    for (const a of [m.delaySeries.today, m.delaySeries.yesterday]) for (const v of a) if (v > max) max = v;
-    if (cur > max) max = cur;
-    const X = (b: number, n: number) => (b / n) * W, Y = (v: number) => H - 4 - (v / max) * (H - 10);
-    c.strokeStyle = '#2a3242'; c.fillStyle = '#8892a6'; c.font = '14px sans-serif'; c.lineWidth = 1;
-    for (let h = 0; h <= 24; h += 6) { const x = X(h, 24); c.beginPath(); c.moveTo(x, 0); c.lineTo(x, H); c.stroke(); if (h < 24) c.fillText(h + 'h', x + 3, 13); }
-    const line = (a: Float32Array, col: string, wd: number, dash: number[]) => {
-      c.strokeStyle = col; c.lineWidth = wd; c.setLineDash(dash); c.beginPath(); let st = false;
-      for (let b = 0; b < a.length; b++) { if (Number.isNaN(a[b])) continue; const x = X(b + 0.5, a.length), y = Y(a[b]); if (!st) { c.moveTo(x, y); st = true; } else c.lineTo(x, y); }
-      c.stroke(); c.setLineDash([]);
-    };
-    line(m.delaySeries.yesterday, '#60708f', 2, [5, 4]);
-    // área do dia atual
-    const t = m.delaySeries.today; c.fillStyle = 'rgba(0,229,255,.18)'; c.beginPath(); c.moveTo(0, H);
-    let last = 0; for (let b = 0; b < t.length; b++) { if (Number.isNaN(t[b])) continue; c.lineTo(X(b + 0.5, t.length), Y(t[b])); last = X(b + 0.5, t.length); }
-    c.lineTo(last, H); c.closePath(); c.fill();
-    line(t, '#00e5ff', 3, []);
-    const xn = (cl.secOfDay / 86400) * W, yn = Y(cur);
-    c.strokeStyle = '#fff'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(xn, 0); c.lineTo(xn, H); c.stroke();
-    c.fillStyle = cur / max > 0.7 ? '#ff5d6c' : '#fff'; c.beginPath(); c.arc(xn, yn, 5, 0, 6.3); c.fill();
-    const ratio = cur / max, el = $('badge');
-    const lvl = ratio > 0.7 && cur > 0.05 ? 'peak' : ratio > 0.4 && cur > 0.03 ? 'busy' : 'free';
-    el.className = lvl;
-    el.innerHTML = (lvl === 'peak' ? 'PICO' : lvl === 'busy' ? 'MOVIMENTO' : 'FLUXO LIVRE') + `<small>cong. ${(cur * 100).toFixed(0)}% · ${fmt(this.sim.world.traffic.carsMoving * this.sim.world.agents.scale / 1.3)} carros</small>`;
-  }
-
-  private chart() {
-    const cv = $('chart') as HTMLCanvasElement, c = cv.getContext('2d')!, m = this.sim.world.metrics, W = cv.width, H = cv.height;
-    c.clearRect(0, 0, W, H);
-    const arr = [m.delaySeries.today, m.delaySeries.yesterday];
-    let max = 0.04;
-    for (const a of arr) for (const v of a) if (v > max) max = v;
-    c.strokeStyle = '#2a3242'; c.fillStyle = '#8892a6'; c.font = '16px sans-serif'; c.lineWidth = 1;
-    for (let h = 0; h <= 24; h += 6) { const x = (h / 24) * W; c.beginPath(); c.moveTo(x, 0); c.lineTo(x, H - 16); c.stroke(); c.fillText(h + 'h', x + 2, H - 2); }
-    arr.forEach((a, k) => {
-      c.strokeStyle = k === 0 ? '#00e5ff' : '#60708f'; c.lineWidth = k === 0 ? 3 : 2; c.setLineDash(k === 0 ? [] : [6, 5]); c.beginPath();
-      let started = false;
-      for (let b = 0; b < a.length; b++) { if (Number.isNaN(a[b])) continue; const x = ((b + 0.5) / a.length) * W, y = H - 18 - (a[b] / max) * (H - 28); if (!started) { c.moveTo(x, y); started = true; } else c.lineTo(x, y); }
-      c.stroke();
-    });
-    c.setLineDash([]);
-    const cl = this.sim.engine.clock;
-    for (const iv of m.interventions) { const day = Math.floor(iv.simTime / 86400); if (day !== cl.day) continue; const x = ((iv.simTime % 86400) / 86400) * W; c.strokeStyle = '#ff5d6c'; c.lineWidth = 2; c.beginPath(); c.moveTo(x, 0); c.lineTo(x, H - 16); c.stroke(); }
-    const xn = (cl.secOfDay / 86400) * W; c.strokeStyle = '#fff'; c.lineWidth = 1; c.beginPath(); c.moveTo(xn, 0); c.lineTo(xn, H - 16); c.stroke();
+  private lvl = '';
+  /** selo do pico e curva do dia (hoje cheia, ontem tracejada) */
+  private peak() {
+    const cl = this.sim.engine.clock, m = this.sim.world.metrics, D = m.delaySeries, cur = m.delayIndex; let max = Math.max(0.1, cur); /* pico típico: 0,12 */ for (const a of [D.today, D.yesterday]) for (const v of a) if (v > max) max = v;
+    const r = cur / max, lvl = r > 0.7 && cur > 0.05 ? 'pico' : r > 0.4 && cur > 0.03 ? 'cheio' : 'livre';
+    if (lvl === 'pico' && this.lvl === 'livre' && !cl.isWeekend) { const t = m.topCongested(1)[0]; this.note({ title: cl.hour < 12 ? 'Pico da manhã' : 'Pico da tarde', text: `${num(m.congestedKm, 1)} km de avenidas lentas.${t ? ` No topo, ${esc(t.name)}, a ${num(t.kmh)} km/h.` : ''}`, secs: 6 }); }
+    if (lvl !== 'cheio' || !this.lvl) this.lvl = lvl === 'cheio' ? 'livre' : lvl; // "cheio" não conta como mudança: evita avisos repetidos
+    const cars = (this.sim.world.traffic.carsMoving * this.sim.world.agents.scale) / 1.3;
+    patch($('pico'), `<span class="t selo peca ${lvl}">${lvl === 'pico' ? 'Pico' : lvl === 'cheio' ? 'Cheio' : 'Livre'}</span><svg width="120" height="34" viewBox="0 0 120 34" aria-hidden="true"><path d="${line(D.yesterday, 120, 34, max)}" fill="none" stroke="#b79fcd" stroke-width="1.5" stroke-dasharray="3 3"/><path d="${line(D.today, 120, 34, max)}" fill="none" stroke="#ffc72c" stroke-width="2.5"/><circle cx="${((cl.secOfDay / 86400) * 120).toFixed(1)}" cy="${(34 - r * 31).toFixed(1)}" r="3" fill="#fff"/></svg><span class="n">${pct(cur)} de lentidão<small>${num(cars)} carros</small></span>`);
   }
 }

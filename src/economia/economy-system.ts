@@ -21,9 +21,12 @@ export class EconomySystem implements System<World> {
   attractiveness!: Float32Array;
   sectorCongestion!: Float32Array;
   private nodeSector!: Int32Array;
-  budget = { balance: 50_000_000, revenueDay: 0, expenseDay: 0, oneOff: 0, history: [] as number[] };
+  budget = { balance: FISCAL.startBalance, revenueDay: 0, expenseDay: 0, oneOff: 0, history: [] as number[] };
+  transferPerCapita = FISCAL.transferPerCapita;
   totals = { jobs: 0, labor: 0, dwellings: 0, pop: 0 };
   growth = { added: 0, removed: 0, accum: 0 };
+  /** moradores por emprego no comércio no início da partida: demanda comercial zero */
+  private comm0 = 0;
   private w!: World;
 
   init(ctx: SimContext<World>) {
@@ -98,7 +101,7 @@ export class EconomySystem implements System<World> {
     for (let s = 0; s < nS; s++) if (this.w.city.sectors.urban[s]) { aSum += this.attractiveness[s] * this.w.city.sectors.pop[s]; aN += this.w.city.sectors.pop[s]; }
     const attr = aN ? aSum / aN : 0.5;
     this.demand.R = clamp(2.5 * (jobs / Math.max(1, labor) - 1) + 1.2 * (attr - 0.55));
-    this.demand.C = clamp(1.2 * (pop / Math.max(1, comm * 30) - 1));
+    const c = pop / Math.max(1, comm); this.comm0 ||= c; this.demand.C = clamp(6 * (c / this.comm0 - 1)); // cresce com a população, já que o comércio não se expande sozinho
     this.demand.I = clamp(3 * (labor - jobs) / Math.max(1, labor));
   }
 
@@ -140,13 +143,12 @@ export class EconomySystem implements System<World> {
     let students = 0;
     for (let a = 0; a < agents.n; a++) if (agents.alive[a] && agents.school[a] >= 0) students += agents.scale;
     const f = city.facilities;
-    let fac = 0, busKm = 0;
+    let fac = 0;
     for (let i = 0; i < f.x.length; i++) fac += FISCAL.facilityOpex[f.type[i]] ?? 0;
-    for (const l of transit.lines) if (l.active) busKm += (l.cumDist[l.cumDist.length - 1] / 1000) * (l.busesSpawned > 0 ? 1 : 0);
-    const revenue = (t.dwellings * FISCAL.iptuPerDwelling + t.jobs * FISCAL.issPerJob + t.pop * FISCAL.transferPerCapita) / 365;
+    const shut = new Set<string | number>(); for (let l = 0; l < graph.nL; l++) if (graph.closed[graph.linkFwd[l]]) shut.add(graph.data.nameIdx[l] >= 0 ? graph.data.nameIdx[l] : `t${l}`);
+    const revenue = (t.dwellings * FISCAL.iptuPerDwelling + t.jobs * FISCAL.issPerJob + t.pop * this.transferPerCapita) / 365;
     const busCost = transit.dailyBusKm() * FISCAL.busPerKm;
-    const expense = (road + students * FISCAL.perStudent + t.pop * (FISCAL.healthPerCapita + FISCAL.securityPerCapita + FISCAL.adminPerCapita) + fac) / 365 + busCost;
-    void busKm;
+    const expense = (road + students * FISCAL.perStudent + t.pop * (FISCAL.healthPerCapita + FISCAL.securityPerCapita + FISCAL.adminPerCapita) + fac) / 365 + busCost + shut.size * FISCAL.closedPerDay;
     this.budget.revenueDay = revenue; this.budget.expenseDay = expense;
     this.budget.balance += revenue - expense;
     this.budget.history.push(this.budget.balance);

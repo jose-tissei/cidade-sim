@@ -33,6 +33,7 @@ export class MetricsSystem implements System<World> {
     });
     ctx.bus.on('trip:end', (e) => { if (e.mode === 'car') { this.binTrip.n++; this.binTrip.min += e.minutes; } });
     ctx.bus.on('intervention', (e) => this.interventions.push({ label: e.label, simTime: e.simTime }));
+    ctx.bus.on('intervention:undone', (e) => { const i = this.interventions.map((x) => x.label).lastIndexOf(e.label); if (i >= 0) this.interventions.splice(i, 1); });
   }
 
   private onMinute(m: number) {
@@ -69,9 +70,10 @@ export class MetricsSystem implements System<World> {
   }
 
   /** ruas mais congestionadas: agrega arestas com fluxo relevante por nome */
-  topCongested(n = 8): { name: string; ratio: number; kmh: number; flow: number }[] {
+  /** vias mais lentas agora; `link` é o pior trecho de cada uma */
+  topCongested(n = 8): { name: string; ratio: number; kmh: number; flow: number; link: number }[] {
     const { graph: g, traffic: t } = this.w;
-    const agg = new Map<string, { score: number; len: number; v: number; vf: number; flow: number }>();
+    const agg = new Map<string, { score: number; len: number; v: number; vf: number; flow: number; link: number; worst: number }>();
     for (let e = 0; e < g.nE; e++) {
       if (g.eCls[e] > 5 || g.eLen[e] < 40) continue;
       const cap = t.capRate[e] * 3600, flow = t.inflow[e];
@@ -79,11 +81,11 @@ export class MetricsSystem implements System<World> {
       const ratio = t.vNow[e] / g.eVf[e];
       if (ratio > 0.8) continue;
       const nm = g.name(g.eLink[e]);
-      const a = agg.get(nm) ?? { score: 0, len: 0, v: 0, vf: 0, flow: 0 };
-      a.score += (1 - ratio) * g.eLen[e]; a.len += g.eLen[e]; a.v += t.vNow[e] * g.eLen[e]; a.vf += g.eVf[e] * g.eLen[e]; a.flow = Math.max(a.flow, flow);
+      const a = agg.get(nm) ?? { score: 0, len: 0, v: 0, vf: 0, flow: 0, link: -1, worst: 0 };
+      a.score += (1 - ratio) * g.eLen[e]; a.len += g.eLen[e]; a.v += t.vNow[e] * g.eLen[e]; a.vf += g.eVf[e] * g.eLen[e]; a.flow = Math.max(a.flow, flow); { const q = (1 - ratio) * g.eLen[e]; if (q > a.worst) { a.worst = q; a.link = g.eLink[e]; } }
       agg.set(nm, a);
     }
-    return [...agg.entries()].sort((x, y) => y[1].score - x[1].score).slice(0, n).map(([name, a]) => ({ name, ratio: a.v / a.vf, kmh: (a.v / a.len) * 3.6, flow: a.flow }));
+    return [...agg.entries()].sort((x, y) => y[1].score - x[1].score).slice(0, n).map(([name, a]) => ({ name, ratio: a.v / a.vf, kmh: (a.v / a.len) * 3.6, flow: a.flow, link: a.link }));
   }
 
   snapshot() {

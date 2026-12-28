@@ -1,6 +1,6 @@
 /**
  * Prédios reais (Overture + alturas Google 2.5D), assados em células de 1 km e carregados sob demanda.
- * Não depende de DOM nem de Three.js: serve ao 2D, ao 3D e aos testes.
+ * Não depende de DOM nem de Three.js: serve ao mapa e aos testes.
  */
 export const USES = ['residencial', 'apartamentos', 'comércio/serviço', 'indústria/galpão', 'escola', 'saúde', 'religioso', 'sem uso conhecido'] as const;
 export const GEOM_SRC = ['OpenStreetMap', 'Google Open Buildings', 'Microsoft Building Footprints'] as const;
@@ -76,7 +76,7 @@ export function buildingAt(c: BuildingCell, x: number, y: number, z = 0): number
 export class BuildingStore {
   index: BuildingIndex | null = null;
   readonly cells = new Map<string, BuildingCell>();
-  /** muda quando chega célula nova (para o 2D redesenhar) */
+  /** muda quando chega célula nova  */
   version = 0;
   private pending = new Set<string>();
   private lastUse = new Map<string, number>(); private tick = 0;

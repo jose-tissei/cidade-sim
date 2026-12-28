@@ -7,9 +7,10 @@ import type { TransitSystem } from '../transporte-publico/transit-system.ts';
 import type { EconomySystem } from '../economia/economy-system.ts';
 import type { ServicesSystem } from '../servicos/services-system.ts';
 import type { MetricsSystem } from '../core/metrics-system.ts';
+import type { MandateSystem } from '../mandato/mandate-system.ts';
 import type { GameClock } from '../core/clock.ts';
 
-export interface SimConfig { scale: number; seed: number; startHour: number }
+export interface SimConfig { scale: number; seed: number; startHour: number; scenario?: string }
 
 /** Estado global: composição dos subsistemas. Cada módulo lê os outros SÓ por esta interface (e eventos). */
 export interface World {
@@ -24,4 +25,5 @@ export interface World {
   econ: EconomySystem;
   services: ServicesSystem;
   metrics: MetricsSystem;
+  mandate: MandateSystem;
 }

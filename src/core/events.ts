@@ -15,12 +15,21 @@ export interface SimEvents {
   'trip:end': { agent: number; mode: Mode; purpose: Purpose; minutes: number; distM: number };
   /** malha viária alterada (fechar/abrir, velocidade, faixas): roteamento e serviços devem invalidar caches */
   'road:changed': { links: number[]; kind: 'close' | 'open' | 'speed' | 'lanes' };
+  /** semáforo instalado, removido ou com tempo alterado nestes nós */
+  'signals:changed': { nodes: number[] };
   'facility:added': { id: number; type: number; x: number; y: number };
   'busline:added': { line: number };
   'population:changed': { sector: number; delta: number };
   'budget:day': { revenue: number; expense: number; balance: number };
   'services:updated': { coverage: number[] };
-  'intervention': { label: string; simTime: number };
+  /** ação do jogador; `nodes` = onde (vazio quando não é uma obra viária) */
+  'intervention': { label: string; simTime: number; nodes: number[]; cost: number };
+  'intervention:undone': { label: string };
+  'mandate:call': { id: number; status: 'aberto' | 'medido' | 'resolvido' | 'vencido' };
+  'mandate:week': { n: number };
+  'mandate:end': { outcome: string };
+  /** placar de obra viária pronto */
+  'work:result': { index: number };
   'loaded': {};
   /** internos tráfego↔agentes↔transporte */
   'vehicle:arrived': { vehicle: number; owner: number; kind: number };

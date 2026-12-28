@@ -1,13 +1,15 @@
 import * as THREE from 'three';
 import type { World } from '../sim/world.ts';
-import { ramp, type RenderState } from '../render/renderer.ts';
+import { COVER_M } from '../servicos/services-system.ts';
+import { junctionCircle, ramp, SIDE_COLOR, type RenderState } from '../render/state.ts';
 import { Viewport } from '../render/viewport.ts';
 import { buildingAt, type BuildingCell, type BuildingStore } from '../predios/store.ts';
 import { JAM_M, VK } from '../trafego/traffic-system.ts';
 import { buildCellGeometry, buildingMaterial, cathedral, type ColorMode } from './buildings-mesh.ts';
 import { CarPath, type CarPose } from './car-path.ts';
 import { flatMat, linkWidth, polysGeometry } from './ground.ts';
-import { RoadMesh } from './roads-mesh.ts';
+import { FarRoads } from './far-roads.ts';
+import { JAM, RoadMesh } from './roads-mesh.ts';
 
 const RAD = Math.PI / 180, FOV = 38;
 const MOBILE = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
@@ -18,7 +20,7 @@ const smooth = (a: number, b: number, x: number) => { const t = Math.max(0, Math
 interface LotObj { group: THREE.Group; used: number }
 interface CellObj { mesh: THREE.Mesh; trees: THREE.InstancedMesh | null; extra: THREE.Object3D[]; used: number }
 
-/** Vista 3D (WebGL). Compartilha o Viewport do 2D (cx, cy, k = px/m no centro) + inclinação e rotação. */
+/** O mapa (WebGL): Viewport (cx, cy, k = px/m no centro) + inclinação e rotação. De longe, a câmera sobe sozinha até quase a vista de cima. */
 export class Renderer3D {
   pitch = 58; bearing = 0;
   colorMode: ColorMode = 'realista';
@@ -26,7 +28,7 @@ export class Renderer3D {
   private sun = new THREE.DirectionalLight('#fff', 2.6); private hemi = new THREE.HemisphereLight('#cfe3ff', '#8c8266', 1.6);
   private uni = { uNight: { value: 0 }, uLit: { value: 0.3 } };
   private bmat = buildingMaterial(this.uni); private cells = new Map<string, CellObj>(); private frameNo = 0;
-  private roads!: RoadMesh; private path!: CarPath; private roadsT = 0; private linksOf = new Map<string, number[]>(); private parks = new Map<string, number[]>();
+  private roads!: RoadMesh; private far!: FarRoads; private path!: CarPath; private roadsT = 0; private linksOf = new Map<string, number[]>(); private parks = new Map<string, number[]>();
   private cars: THREE.InstancedMesh; private buses: THREE.InstancedMesh; private people: THREE.InstancedMesh; private pins: THREE.InstancedMesh; private pinPos: number[] = [];
   private treeGeo = treeGeometry(MOBILE ? 0 : 1); private treeMat = new THREE.MeshLambertMaterial({ vertexColors: true });
   private overlay = new THREE.Group(); private overlayKey = ''; private sectors: THREE.Mesh | null = null; private sectorsKey = '';
@@ -50,7 +52,7 @@ export class Renderer3D {
   bind(w: World) {
     this.world = w;
     for (const o of this.statics) { this.scene.remove(o); (o as THREE.Mesh).geometry?.dispose(); }
-    this.roads?.dispose(); this.statics = []; this.overlayKey = this.sectorsKey = ''; this.linksOf.clear(); this.parks.clear(); this.selected = null;
+    this.roads?.dispose(); this.far?.dispose(); this.statics = []; this.overlayKey = this.sectorsKey = ''; this.linksOf.clear(); this.parks.clear(); this.selected = null;
     for (const k of [...this.cells.keys()]) this.drop(k);
     const flat = (g: THREE.BufferGeometry, order: number) => { const m = new THREE.Mesh(g, flatMat({ vertexColors: true })); m.renderOrder = order; m.receiveShadow = true; m.frustumCulled = false; this.scene.add(m); this.statics.push(m); return m; };
     const base = new THREE.PlaneGeometry(9e4, 9e4).rotateX(-Math.PI / 2), pl = new THREE.Mesh(base, flatMat({ color: '#8c9668' })); pl.renderOrder = -100; pl.receiveShadow = true; this.scene.add(pl); this.statics.push(pl);
@@ -61,13 +63,8 @@ export class Renderer3D {
     // ordem: zonas amplas embaixo, mata e água por cima
     flat(polysGeometry(L.ring, L.off, ids, (i) => new THREE.Color(cols[pick(L.kind[i])][1])), -80);
     this.roads = new RoadMesh(w); this.path = new CarPath(w, this.roads); this.scene.add(this.roads.group); this.statics.push(this.roads.group); this.roadsT = 0;
-    // semáforo na faixa de retenção, à direita de quem chega
-    const p: [number, number] = [0, 0], q: [number, number] = [0, 0]; this.poles = [];
-    for (const A of w.traffic.nodes.approaches) for (const e of A) {
-      const G = w.graph, L = G.eLen[e], at = Math.max(L * 0.4, L - this.roads.stopDist(e)); G.pointAt(e, at, p); G.pointAt(e, Math.max(0, at - 4), q);
-      const d = Math.hypot(p[0] - q[0], p[1] - q[1]) || 1, dx = (p[0] - q[0]) / d, dy = (p[1] - q[1]) / d, off = linkWidth(w, G.eLink[e]) / 2 + 0.7;
-      this.poles.push({ e, x: p[0] + dy * off, y: p[1] - dx * off, z: this.path.z(e, at), dx, dy });
-    }
+    this.far = new FarRoads(w, this.roads, JAM); this.scene.add(this.far.mesh); this.statics.push(this.far.mesh);
+    this.placeSignals();
     const cs = this.store.index?.cell ?? 1000, g = w.graph;
     for (let l = 0; l < g.nL; l++) {
       if (g.data.cls[l] < 1) continue;
@@ -89,12 +86,28 @@ export class Renderer3D {
     }
   }
 
+  private signalsV = 0;
+  private placeSignals() {
+    this.signalsV = this.world.traffic.nodes.version;
+    // semáforo na faixa de retenção, à direita de quem chega
+    const w = this.world, p: [number, number] = [0, 0], q: [number, number] = [0, 0]; this.poles = [];
+    for (const A of w.traffic.nodes.approaches) for (const e of A) {
+      const G = w.graph, L = G.eLen[e], at = Math.max(L * 0.4, L - this.roads.stopDist(e)); G.pointAt(e, at, p); G.pointAt(e, Math.max(0, at - 4), q);
+      const d = Math.hypot(p[0] - q[0], p[1] - q[1]) || 1, dx = (p[0] - q[0]) / d, dy = (p[1] - q[1]) / d, off = linkWidth(w, G.eLink[e]) / 2 + 0.7;
+      this.poles.push({ e, x: p[0] + dy * off, y: p[1] - dx * off, z: this.path.z(e, at), dx, dy });
+    }
+  }
+
   resize(w: number, h: number, dpr: number) { this.gl.setPixelRatio(Math.min(dpr, MOBILE ? 1.5 : 2)); this.gl.setSize(w, h, false); this.canvas.style.width = w + 'px'; this.canvas.style.height = h + 'px'; }
 
   // ---------------- câmera e gestos ----------------
   private get dist() { return this.vp.h / 2 / Math.tan((FOV * RAD) / 2) / this.vp.k; }
+  /** 0 = cidade toda, 1 = perto */
+  private get near() { return smooth(0.06, 0.3, this.vp.k); }
+  /** inclinação de fato: limitada quando a cidade toda está à vista */
+  get tilt() { return Math.min(this.pitch, 10 + 55 * this.near); }
   updateCamera() {
-    const { vp, cam } = this, D = this.dist, p = this.pitch * RAD, b = this.bearing * RAD, fx = Math.sin(b), fy = Math.cos(b);
+    const { vp, cam } = this, D = this.dist, p = this.tilt * RAD, b = this.bearing * RAD, fx = Math.sin(b), fy = Math.cos(b);
     cam.aspect = vp.w / vp.h; cam.near = Math.max(0.5, D * 0.04); cam.far = D * 8 + 4000;
     cam.position.set(vp.cx - fx * D * Math.sin(p), D * Math.cos(p), -(vp.cy - fy * D * Math.sin(p)));
     cam.up.set(0, 1, 0); cam.lookAt(vp.cx, 0, -vp.cy); cam.updateProjectionMatrix(); cam.updateMatrixWorld();
@@ -105,9 +118,16 @@ export class Renderer3D {
     const r = this.setRay(sx, sy), t = r.direction.y < -1e-3 ? Math.min(-r.origin.y / r.direction.y, this.dist * 5) : this.dist * 5;
     return [r.origin.x + r.direction.x * t, -(r.origin.z + r.direction.z * t)];
   }
+  /** pixel de um ponto do chão, ou null se está atrás da câmera */
+  screen(x: number, y: number): [number, number] | null { this.updateCamera(); const v = new THREE.Vector3(x, 0, -y).project(this.cam); return v.z > 1 ? null : [((v.x + 1) / 2) * this.vp.w, ((1 - v.y) / 2) * this.vp.h]; }
+  /** projeção rápida, com a câmera do último quadro: out = [x, y, escala relativa ao centro] */
+  project = (x: number, y: number, z: number, out: Float64Array): boolean => {
+    const v = this.cam.matrixWorldInverse.elements, p = this.cam.projectionMatrix.elements, Z = -y, ex = v[0] * x + v[4] * z + v[8] * Z + v[12], ey = v[1] * x + v[5] * z + v[9] * Z + v[13], ez = v[2] * x + v[6] * z + v[10] * Z + v[14]; if (ez > -1) return false;
+    out[0] = ((p[0] * ex) / -ez + 1) * 0.5 * this.vp.w; out[1] = (1 - (p[5] * ey) / -ez) * 0.5 * this.vp.h; out[2] = this.dist / -ez; return true;
+  };
   pan(x0: number, y0: number, x1: number, y1: number) { const a = this.ground(x0, y0), b = this.ground(x1, y1), m = (this.vp.h * 0.5) / this.vp.k, c = (v: number) => Math.max(-m, Math.min(m, v)); this.vp.cx += c(a[0] - b[0]); this.vp.cy += c(a[1] - b[1]); this.vp.version++; }
   zoomAt(sx: number, sy: number, f: number) { const a = this.ground(sx, sy); this.vp.k = Math.max(0.03, Math.min(14, this.vp.k * f)); const b = this.ground(sx, sy); this.vp.cx += a[0] - b[0]; this.vp.cy += a[1] - b[1]; this.vp.version++; }
-  rotate(db: number, dp: number) { this.bearing = (this.bearing + db + 360) % 360; this.pitch = Math.max(4, Math.min(80, this.pitch + dp)); this.vp.version++; }
+  rotate(db: number, dp: number) { this.bearing = (this.bearing + db + 360) % 360; this.pitch = Math.max(4, Math.min(65, this.tilt + dp)); this.vp.version++; }
   pickBuilding(sx: number, sy: number) { const r = this.setRay(sx, sy); return this.store.pickRay(r.origin.x, -r.origin.z, r.origin.y, r.direction.x, -r.direction.z, r.direction.y); }
   select(s: { cell: BuildingCell; b: number } | null) { this.selected = s; this.overlayKey = ''; }
   setColorMode(m: ColorMode) { this.colorMode = m; for (const k of [...this.cells.keys()]) this.drop(k); }
@@ -115,23 +135,25 @@ export class Renderer3D {
   // ---------------- quadro ----------------
   frame(s: RenderState, lead: number) {
     const now = performance.now(), { vp, world: w } = this; this.frameNo++;
-    this.updateCamera(); this.light(w.clock.hour + lead / 3600);
-    if (now - this.roadsT > 350) { this.roadsT = now; this.roads.update(s.layer === 'trafego'); this.sectorLayer(s); this.drawOverlay(s); }
+    this.updateCamera(); this.light(w.clock.hour + lead / 3600, !!s.zone);
+    if (this.signalsV !== w.traffic.nodes.version) { this.roads.refreshPaint(); this.placeSignals(); }
+    if (now - this.roadsT > 350) { this.roadsT = now; this.roads.update(s.layer === 'trafego'); this.far.update(vp.k, s.layer === 'trafego'); this.sectorLayer(s); this.drawOverlay(s); }
     this.stream(s.showLots); this.streamLots(s.showLots);
     this.moving(s, lead);
     this.gl.render(this.scene, this.cam);
     void vp;
   }
 
-  private light(hour: number) {
+  /** lit: área de um pedido em destaque; o chão fica claro o bastante para ler as cores, mesmo à noite */
+  private light(hour: number, lit = false) {
     const day = (hour - 5.8) / 12.8, el = Math.sin(day * Math.PI) * 68, night = 1 - smooth(-7, 9, day < -0.15 || day > 1.15 ? -30 : el), dusk = smooth(-6, 4, el) * (1 - smooth(8, 26, el));
     this.uni.uNight.value = night; this.uni.uLit.value = hour >= 23 || hour < 5 ? 0.1 : hour < 6.8 ? 0.3 : 0.5;
     const sky = new THREE.Color('#9fc3e6').lerp(new THREE.Color('#e9b383'), dusk * 0.75).lerp(new THREE.Color('#0e1626'), night);
     (this.scene.background as THREE.Color).copy(sky); const fog = this.scene.fog as THREE.Fog; fog.color.copy(sky);
-    const R = this.radius; fog.near = this.dist * 0.6 + R * 0.7; fog.far = this.dist + R * 1.6;
+    const R = this.radius; const open = (1 - this.near) * 1e5; fog.near = this.dist * 0.6 + R * 0.7 + open; fog.far = this.dist + R * 1.6 + open * 2;
     // hemisfério sul: o sol passa pelo norte
     const a = Math.max(0.03, Math.min(0.97, day)) * Math.PI, e = Math.max(night > 0.6 ? 50 : 7, el) * RAD, dir = new THREE.Vector3(Math.cos(a) * Math.cos(e), Math.sin(e), -Math.sin(a) * Math.cos(e) * 0.8).normalize();
-    this.sun.color.set('#fff3df').lerp(new THREE.Color('#ff9a55'), dusk * 0.8).lerp(new THREE.Color('#7f9ad6'), night); this.sun.intensity = 2.7 - 2.35 * night; this.hemi.intensity = 1.75 - 1.3 * night;
+    this.sun.color.set('#fff3df').lerp(new THREE.Color('#ff9a55'), dusk * 0.8).lerp(new THREE.Color('#7f9ad6'), night); this.sun.intensity = 2.7 - 2.35 * night; this.hemi.intensity = 1.75 - (lit ? 0.35 : 1.3) * night;
     const half = Math.max(140, Math.min(1100, (this.vp.h / this.vp.k) * 0.9)), q = half * 0.25, tx = Math.round(this.vp.cx / q) * q, ty = Math.round(this.vp.cy / q) * q;
     const key = `${tx}|${ty}|${half.toFixed(0)}|${Math.round(hour * 4)}|${this.cells.size}|${[...this.cells.keys()].join()}`;
     if (key !== this.shadowKey) {
@@ -232,7 +254,7 @@ export class Renderer3D {
       for (const list of [T.active, T.leaving]) for (const id of list) {
         const bus = T.vKind[id] === VK.BUS, P = T.vPath[id]!;
         // cada agente vale vários carros (escala / ocupação): desenha o pelotão inteiro, que na fila ocupa o espaço que o modelo reservou
-        const n = bus ? 1 : Math.max(1, Math.round(T.vW[id] / sc)), gap = 13 + hash(id) * 6, g0 = (T.vWasQ[id] ? JAM_M : gap) * sc, g1 = (T.vInQ[id] ? JAM_M : gap) * sc, l0 = g.eLanes[T.edgeBefore(id)], l1 = g.eLanes[T.edgeOf(id)];
+        const n = bus ? 1 : Math.max(1, Math.round(T.vW[id] / sc)), gap = 13 + hash(id) * 6, g0 = (T.vWasQ[id] ? JAM_M : gap) * sc, g1 = (T.vInQ[id] ? JAM_M : gap) * sc, l0 = g.carLanes(T.edgeBefore(id)), l1 = g.carLanes(T.edgeOf(id));
         for (let j = 0; j < n; j++) {
           if (!T.locate(id, lead, at, Math.floor(j / l0) * g0, Math.floor(j / l1) * g1)) continue;
           const nd = g.eTo[P[at.i]], ex = g.nodeX[nd] - vp.cx, ey = g.nodeY[nd] - vp.cy, rr = R + g.eLen[P[at.i]]; if (ex * ex + ey * ey > rr * rr) break;
@@ -267,20 +289,36 @@ export class Renderer3D {
   /** seleção, linhas criadas pelo jogador, rascunho e fantasma */
   private drawOverlay(s: RenderState) {
     const w = this.world, g = w.graph, custom = w.transit.lines.filter((l) => l.custom), z = Math.max(1, 0.5 / this.vp.k);
-    const key = [s.hoverLink, s.selectedLink, custom.length, JSON.stringify(s.draftStops), s.ghost ? `${s.ghost.x | 0},${s.ghost.y | 0},${s.ghost.type}` : '', z.toFixed(1), this.selected ? this.selected.cell.key + this.selected.b : ''].join('|');
+    const key = [s.sides?.map((a) => a.join()).join('/'), s.zone ? `${s.zone.x},${s.zone.y},${s.zone.r}` : '', s.line, s.hoverNodes.join(), s.selectedNodes.join(), s.hoverLink, s.selectedLink, custom.length, g.busLaneVersion, JSON.stringify(s.draftStops), s.ghost ? `${s.ghost.x | 0},${s.ghost.y | 0},${s.ghost.type}` : '', z.toFixed(1), this.selected ? this.selected.cell.key + this.selected.b : ''].join('|');
     if (key === this.overlayKey) return; this.overlayKey = key;
     for (const o of [...this.overlay.children]) { this.overlay.remove(o); (o as THREE.Mesh).geometry.dispose(); ((o as THREE.Mesh).material as THREE.Material).dispose(); }
     const strip = (ls: number[], c: string, k: number, order: number) => { const pos: number[] = []; for (const l of ls) this.roads.ribbon(l, linkWidth(w, l) * k * Math.min(2.5, z), pos); if (!pos.length) return; const ge = new THREE.BufferGeometry(); ge.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3)); const m = new THREE.Mesh(ge, new THREE.MeshBasicMaterial({ color: c, depthWrite: false, fog: false })); m.renderOrder = order; this.overlay.add(m); };
+    // vias A e B: borda colorida por baixo do asfalto, para a cor do trânsito continuar à vista
+    s.sides?.forEach((ls, i) => { const edge = Math.max(1.8, 4 / this.vp.k); for (const [c, add, o] of [['#1d0a30', edge * 1.35, -61.5], [SIDE_COLOR[i], edge, -61]] as [string, number, number][]) { const pos: number[] = []; for (const l of ls) this.roads.ribbon(l, linkWidth(w, l) + 2 * add, pos); this.flat(pos, c, o); } });
+    if (s.zone) { // fora da área pedida, o chão escurece
+      const { x, y, r } = s.zone, at = (m: THREE.Mesh, o: number, h: number) => { m.position.set(x, h, -y); m.renderOrder = o; this.overlay.add(m); };
+      at(new THREE.Mesh(new THREE.RingGeometry(r, 3e4, 96).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#1d0a30', transparent: true, opacity: 0.5, depthWrite: false, fog: false })), 5, 0.3);
+      at(new THREE.Mesh(new THREE.RingGeometry(r - 2 * z, r + 3 * z, 96).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffc72c', transparent: true, depthTest: false, fog: false })), 6, 0.4);
+    }
+    // linha do chamado: largura mínima em pixels, para aparecer inteira vista de longe
+    if (s.line >= 0) for (const [c, px, o] of [['#1d0a30', 9, -40.5], ['#ff4fd8', 5, -40]] as [string, number, number][]) { const pos: number[] = []; for (const l of new Set(w.transit.lines[s.line].edges.map((e) => g.eLink[e]))) this.roads.ribbon(l, Math.max(linkWidth(w, l) * 0.45, px / this.vp.k), pos); this.flat(pos, c, o); }
     for (const l of custom) strip([...new Set(l.edges.map((e) => g.eLink[e]))], '#ff4fd8', 0.3, -40);
+    const BL: number[] = []; for (let l = 0; l < g.nL; l++) if (g.busLane[g.linkFwd[l]]) BL.push(l); if (BL.length) strip(BL, '#ff4fd8', 0.12, -41);
     if (s.hoverLink >= 0) strip([s.hoverLink], '#ffffff', 0.35, -39);
-    if (s.selectedLink >= 0) strip([s.selectedLink], '#00e5ff', 0.5, -38);
+    if (s.selectedLink >= 0) strip([s.selectedLink], '#b45cff', 0.5, -38);
+    const ring = (ns: number[], c: string) => { if (!ns.length) return; const j = junctionCircle(g, ns), m = new THREE.Mesh(new THREE.RingGeometry(j.r, j.r + 1.6 * z, 48).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: c, depthTest: false, transparent: true, opacity: 0.9, fog: false })); m.position.set(j.x, Math.max(...ns.map((n) => this.roads.levels.nodeH[n])) + 0.3, -j.y); m.renderOrder = 40; this.overlay.add(m); };
+    ring(s.hoverNodes, '#ffffff'); ring(s.selectedNodes, '#ffc72c');
     const mark = (x: number, y: number, c: string, r: number, h: number) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.4, h, 14), new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.75 })); m.position.set(x, h / 2, -y); this.overlay.add(m); };
     for (const l of custom) l.stopX.forEach((x, i) => mark(x, l.stopY[i], '#ff4fd8', 3 * z, 6 * z));
     for (const [x, y] of s.draftStops) mark(x, y, '#ff4fd8', 5 * z, 12 * z);
+    if (s.ghost) { // alcance a pé aproximado: a rua é ~25% mais longa que a linha reta
+      const r = COVER_M[s.ghost.type] / 1.25, m = new THREE.Mesh(new THREE.RingGeometry(r, r + 3 * z, 80).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.8, depthTest: false, fog: false })); m.position.set(s.ghost.x, 0.4, -s.ghost.y); m.renderOrder = 41; this.overlay.add(m);
+    }
     if (s.ghost) mark(s.ghost.x, s.ghost.y, ['#4da3ff', '#ff5d6c', '#7dd87d', '#ffd166'][s.ghost.type], 8 * z, 16 * z);
     if (this.selected) { const { cell: c, b } = this.selected, pos: number[] = []; for (let i = c.off[b]; i < c.off[b + 1]; i++) { const j = i + 1 === c.off[b + 1] ? c.off[b] : i + 1, p = (k: number, h: number) => pos.push(c.cx + c.ring[k * 2], h, -(c.cy + c.ring[k * 2 + 1])), h = c.height[b] + 0.4; p(i, h); p(j, h); p(i, 0.2); p(j, 0.2); p(i, 0.2); p(i, h); }
-      const ge = new THREE.BufferGeometry(); ge.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3)); const m = new THREE.LineSegments(ge, new THREE.LineBasicMaterial({ color: '#00e5ff', depthTest: false })); m.renderOrder = 50; this.overlay.add(m); }
+      const ge = new THREE.BufferGeometry(); ge.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3)); const m = new THREE.LineSegments(ge, new THREE.LineBasicMaterial({ color: '#ffc72c', depthTest: false })); m.renderOrder = 50; this.overlay.add(m); }
   }
+  private flat(pos: number[], c: string, order: number) { if (!pos.length) return; const ge = new THREE.BufferGeometry(); ge.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3)); const m = new THREE.Mesh(ge, new THREE.MeshBasicMaterial({ color: c, depthWrite: false, fog: false })); m.renderOrder = order; this.overlay.add(m); }
   get info() { return { cells: this.cells.size, tris: this.gl.info.render.triangles, calls: this.gl.info.render.calls, cars: this.cars.count, people: this.people.count }; }
 }
 

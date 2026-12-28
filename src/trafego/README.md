@@ -5,12 +5,17 @@
 
 **Semáforos.** Nós `highway=traffic_signals` do OSM a até 45 m viram um só cruzamento com 2 fases (eixo principal × transversal), amarelo de 3 s e vermelho geral de 2 s. Ciclo de 90 s, verde repartido pela demanda (Webster, reajuste a cada 5 min, mínimo 15 s) e defasagem para onda verde num sentido. **Os tempos são estimados:** não há plano semafórico público usado aqui.
 
+**Semáforos do jogador.** `setSignal(nós, liga)` instala ou retira; `setGreen(nó, s)` fixa o verde da via principal e `setGreen(nó, null)` volta ao automático. Cruzamento de pista dupla é tratado como um só (interseções a até 30 m). `meanWait(arestas, 1)` devolve a espera de ontem no mesmo horário (guardada a cada 15 min). O ciclo é sempre 90 s. Compare com `npx tsx scripts/ab-semaforo.ts`.
+
 **Sem semáforo.** Preferência por hierarquia: pista de rotatória > classe da via. Quem cede tem capacidade por aceitação de brechas (forma do HCM: brecha crítica 6 s, seguimento 3,3 s).
 
 **Saturação:** 1.800 veículos/h por faixa em via estruturante e 1.500 em via local. Ônibus = 2,5 carros; no ponto, sai da pista (baia).
 
 **Saídas:** `congestion[e]` (0 livre … 1 parado: só o atraso ALÉM da espera normal do cruzamento), `vNow`, `queued`, `storage`, `spill`, `spillbacks`, `forced`.
 **Desenho:** `locate(id, lead)` devolve onde o veículo estava dentro do último passo, percorrendo o caminho que ele fez. A tela anda um passo (10 s simulados) atrás da simulação; por isso os semáforos usam `shownTime`. Quem chegou fica em `leaving` por um passo, até completar o percurso.
-**Eventos emitidos:** `vehicle:arrived|blocked|stuck|busEdge`. **Escuta:** `road:changed`.
+**Eventos emitidos:** `vehicle:arrived|blocked|stuck|busEdge`. **Escuta:** `road:changed`. Mudança de semáforo: `Interventions` emite `signals:changed`.
 **Diagnóstico:** `npx tsx scripts/diag-transito.ts 8` lista as maiores filas às 8h.
 **Limites:** sem conversão à esquerda com conflito, sem faixas por movimento, sem proibições de conversão do OSM, sem estacionamento; a fila anda em passos de 10 s; carros viajam em pacotes de `escala ÷ 1,3`; não calibrado com contagens reais.
+
+**Faixa de ônibus** (`setBusLane`): os carros perdem uma faixa (saturação e lotação); o ônibus não entra na fila nem ocupa lugar nela, só espera o verde, a brecha ou espaço adiante.
+**Conversões:** proibir conversão ainda não existe. No modelo quem vira à esquerda não atrapalha ninguém; sem esse conflito, proibir só alongaria caminhos.

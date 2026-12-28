@@ -11,14 +11,14 @@ import { RoadLevels } from './road-levels.ts';
  * laje, pilares e mureta.
  */
 const CHUNK = 2000, CURB = 0.45, MAX_TRIM = 24, SLAB = 1.1, RAIL = 0.85;
-const JAM = ['#5b5d61', '#8fbf4f', '#f2d544', '#f28a2e', '#e63946', '#8b0a1a', '#ff2d55'].map((h) => new THREE.Color(h));
+export const JAM = ['#5b5d61', '#8fbf4f', '#f2d544', '#f28a2e', '#e63946', '#8b0a1a', '#ff2d55'].map((h) => new THREE.Color(h));
 const FLAG = { two: 1, mark: 2, sigA: 4, sigB: 8, stopA: 16, stopB: 32 };
 
 interface Arm { l: number; end: 0 | 1; ang: number }
 interface Pt { x: number; y: number; dx: number; dy: number }
 interface Buf { pos: number[]; uv: number[]; road: number[]; along: number[]; link: number[]; node: number[]; t: number[] }
 const buf = (): Buf => ({ pos: [], uv: [], road: [], along: [], link: [], node: [], t: [] });
-interface Chunk { col: THREE.BufferAttribute; b: Buf; dirty: boolean }
+interface Chunk { col: THREE.BufferAttribute; road: THREE.BufferAttribute; b: Buf; dirty: boolean }
 
 export class RoadMesh {
   readonly group = new THREE.Group();
@@ -71,8 +71,8 @@ export class RoadMesh {
     for (const [b, up] of [...[...asph.values()].map((b) => [b, false] as const), ...[...asphUp.values()].map((b) => [b, true] as const)]) {
       if (!b.t.length) continue;
       const G = base(b), col = new THREE.BufferAttribute(new Uint8Array(b.t.length * 4).fill(255), 4, true);
-      G.setAttribute('color', col); G.setAttribute('aM', new THREE.BufferAttribute(new Float32Array(b.uv), 2)); G.setAttribute('aRoad', new THREE.BufferAttribute(new Float32Array(b.road), 2)); G.setAttribute('aT', new THREE.BufferAttribute(new Float32Array(b.along), 2));
-      add(G, up ? au : am, up ? -56 : -60); const c = { col, b, dirty: true }; this.chunks.push(c); of.set(b, c); b.pos = b.uv = b.road = b.along = [];
+      G.setAttribute('color', col); G.setAttribute('aM', new THREE.BufferAttribute(new Float32Array(b.uv), 2)); const road = new THREE.BufferAttribute(new Float32Array(b.road), 2); G.setAttribute('aRoad', road); G.setAttribute('aT', new THREE.BufferAttribute(new Float32Array(b.along), 2));
+      add(G, up ? au : am, up ? -56 : -60); const c = { col, road, b, dirty: true }; this.chunks.push(c); of.set(b, c); b.pos = b.uv = b.road = b.along = [];
     }
     for (const [n, b, s, e] of nodeR) this.nodeAt[n] = { c: of.get(b)!, s, e };
     for (const [l, b, s, e] of linkR) this.linkAt[l].push({ c: of.get(b)!, s, e });
@@ -167,12 +167,25 @@ export class RoadMesh {
   }
 
   /** `up` escolhe os pedaços: elevados (true) ou no chão (false) */
+  /** pintura do trecho: mão dupla, faixas, e quem controla cada ponta */
+  private flags(l: number) {
+    const g = this.w.graph, d = g.data, N = this.w.traffic.nodes, f = g.linkFwd[l], r = g.linkBwd[l];
+    let v = (r >= 0 ? FLAG.two : 0) + (d.cls[l] <= 4 ? FLAG.mark : 0);
+    if (this.arms[d.b[l]].length > 2) { if (N.sig[f] >= 0) v += FLAG.sigB; else if (N.yields(f) && !N.inner[f]) v += FLAG.stopB; }
+    if (r >= 0 && this.arms[d.a[l]].length > 2) { if (N.sig[r] >= 0) v += FLAG.sigA; else if (N.yields(r) && !N.inner[r]) v += FLAG.stopA; }
+    return v;
+  }
+  /** refaz faixas de pedestres e linhas de parada depois de instalar ou retirar semáforos */
+  refreshPaint() {
+    for (let l = 0; l < this.linkAt.length; l++) for (const { c, s, e } of this.linkAt[l]) {
+      const v = this.flags(l), A = c.road.array as Float32Array; if (e <= s || A[s * 2 + 1] === v) continue;
+      for (let i = s; i < e; i++) A[i * 2 + 1] = v; c.road.needsUpdate = true;
+    }
+  }
+
   private strip(l: number, b: Buf, grow: number, up: boolean, wall: Buf | null = null) {
     const g = this.w.graph, d = g.data, o = d.geomOff[l], n = d.geomOff[l + 1] - o, L = g.linkPlen[l]; if (n < 2 || L < 0.2) return;
-    const N = this.w.traffic.nodes, f = g.linkFwd[l], r = g.linkBwd[l], B = this.blend(l);
-    let flags = (r >= 0 ? FLAG.two : 0) + (d.cls[l] <= 4 ? FLAG.mark : 0);
-    if (this.arms[d.b[l]].length > 2) { if (N.sig[f] >= 0) flags += FLAG.sigB; else if (N.yields(f) && !N.inner[f]) flags += FLAG.stopB; }
-    if (r >= 0 && this.arms[d.a[l]].length > 2) { if (N.sig[r] >= 0) flags += FLAG.sigA; else if (N.yields(r) && !N.inner[r]) flags += FLAG.stopA; }
+    const B = this.blend(l), flags = this.flags(l);
     // estações: vértices da via + pontos da transição de largura e cor
     const st: { s: number; v: number }[] = []; let s = 0;
     for (let i = 0; i < n; i++) { if (i) s += Math.hypot(d.geom[(o + i) * 2] - d.geom[(o + i - 1) * 2], d.geom[(o + i) * 2 + 1] - d.geom[(o + i - 1) * 2 + 1]); st.push({ s: Math.min(s, L), v: i }); }

@@ -42,7 +42,7 @@ export class CarPath {
     g.pointAt(e, (c - h) * f, this.p); g.pointAt(e, (c + h) * f, this.q);
     const D = Math.hypot(this.q[0] - this.p[0], this.q[1] - this.p[1]) || 1; o.dx = (this.q[0] - this.p[0]) / D; o.dy = (this.q[1] - this.p[1]) / D;
     g.pointAt(e, s * f, this.p);
-    const n = g.eLanes[e], lane = right ? n - 1 : k % n, lat = g.linkBwd[l] >= 0 ? (lane + 0.5) * LANE : (lane + 0.5 - n / 2) * LANE; // trafega pela direita
+    const n = g.eLanes[e], lane = right ? n - 1 : k % g.carLanes(e), lat = g.linkBwd[l] >= 0 ? (lane + 0.5) * LANE : (lane + 0.5 - n / 2) * LANE; // trafega pela direita
     o.x = this.p[0] + o.dy * lat; o.y = this.p[1] - o.dx * lat;
   }
   /** curva de Hermite entre a saída de uma aresta e a entrada da outra; aproxima um arco de círculo */

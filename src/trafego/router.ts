@@ -80,21 +80,19 @@ export class Router {
   }
 
   /**
-   * Dijkstra multi-fonte (tempo até a fonte mais próxima) usando `cost` fornecido; arestas invertidas (chegando) — aproxima
-   * "tempo de viagem do nó até o serviço" usando a mesma aresta no sentido contrário quando mão dupla. Resultado em `dist` (Float32, Infinity = inalcançável).
+   * Dijkstra multi-fonte A PÉ: distância (m) pela rua até a fonte mais próxima, sem mão de direção e passando por via fechada a carros.
+   * Resultado em `dist` (Float32, Infinity = além de `maxM`).
    */
-  static multiSource(graph: RoadGraph, sources: number[], cost: Float32Array, maxT: number, dist: Float32Array) {
+  static walkFrom(graph: RoadGraph, sources: number[], maxM: number, dist: Float32Array) {
     dist.fill(Infinity);
     const h = new MinHeap(1024);
     for (const s of sources) { dist[s] = 0; h.push(0, s); }
     while (h.n) {
       const u = h.pop(); const du = h.lastKey;
       if (du > dist[u]) continue;
-      if (du > maxT) break;
-      // percorre arestas que ENTRAM em u é caro (sem CSR reverso): usamos sentido direto como aproximação simétrica
-      for (let k = graph.outStart[u]; k < graph.outStart[u + 1]; k++) {
-        const e = graph.outEdges[k]; if (graph.closed[e]) continue;
-        const v = graph.eTo[e], nd = du + cost[e];
+      if (du > maxM) break;
+      for (const l of graph.linksAt(u)) {
+        const v = graph.data.a[l] === u ? graph.data.b[l] : graph.data.a[l], nd = Math.fround(du + graph.data.len[l]); // mesma precisão de `dist`, senão caminhos válidos são descartados
         if (nd < dist[v]) { dist[v] = nd; h.push(nd, v); }
       }
     }

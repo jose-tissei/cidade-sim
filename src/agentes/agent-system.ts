@@ -11,6 +11,8 @@ export const ST = { IDLE: 0, CAR: 1, WALK: 2, ACCESS: 3, WAIT: 4, BUS: 5, EGRESS
 const PURPOSES: Purpose[] = ['work', 'school', 'errand', 'leisure', 'home'];
 const P = { work: 0, school: 1, errand: 2, leisure: 3, home: 4 } as const;
 const OCCUPANCY = 1.3;
+/** distância máxima (m) de casa para um aluno ser transferido para a escola nova */
+const TRANSFER_M = 3000;
 
 /**
  * Subsistema AGENTES. Cada agente representa `scale` pessoas (amostragem agregada: 1 agente ≈ 8 habitantes).
@@ -38,6 +40,33 @@ export class AgentSystem implements System<World> {
   private commercial: number[] = []; private commGrid!: PointGrid;
   private jobCum: Float64Array = new Float64Array(0); private jobIds: number[] = [];
   private schoolFilled: Float64Array = new Float64Array(0);
+  /** alunos matriculados numa escola (índice da unidade) */
+  enrolled(f: number) { return this.schoolFilled[f] ?? 0; }
+  /** alunos acima das vagas (vagas ESTIMADAS: o OSM não informa) */
+  schoolExcess(f: number) { const F = this.w.city.facilities; return F.type[f] === 0 ? Math.max(0, this.enrolled(f) - F.cap[f]) : 0; }
+  private recountSchools() {
+    this.schoolFilled = new Float64Array(this.w.city.facilities.x.length + 4096); const { places } = this.w.pop;
+    for (let a = 0; a < this.n; a++) if (this.alive[a] && this.school[a] >= 0) { const f = places.facility[this.school[a]]; if (f >= 0) this.schoolFilled[f] += this.scale; }
+  }
+  /** virada do dia: escola construída pelo jogador recebe, até a lotação, os alunos mais próximos de escolas acima das vagas */
+  private transferStudents() {
+    const F = this.w.city.facilities, { places } = this.w.pop, fp = this.w.pop.facilityPlace;
+    for (let f = 0; f < F.x.length; f++) {
+      if (F.source[f] !== 'player' || F.type[f] !== 0 || this.schoolFilled[f] + this.scale > F.cap[f]) continue;
+      const cand: [number, number][] = [];
+      for (let a = 0; a < this.n; a++) {
+        if (!this.alive[a] || this.school[a] < 0 || (this.role[a] !== ROLE.student && this.role[a] !== ROLE.kinder)) continue;
+        const g = places.facility[this.school[a]]; if (g < 0 || g === f || !this.schoolExcess(g)) continue;
+        const d = Math.hypot(places.x[this.home[a]] - F.x[f], places.y[this.home[a]] - F.y[f]); if (d < TRANSFER_M) cand.push([d, a]);
+      }
+      cand.sort((p, q) => p[0] - q[0]);
+      for (const [, a] of cand) {
+        if (this.schoolFilled[f] + this.scale > F.cap[f]) break;
+        const g = places.facility[this.school[a]]; if (!this.schoolExcess(g)) continue;
+        this.schoolFilled[g] -= this.scale; this.schoolFilled[f] += this.scale; this.school[a] = fp[f];
+      }
+    }
+  }
   // estatísticas do dia/total
   stats = { tripsStarted: 0, tripsDone: 0, minutesCar: 0, minutesBus: 0, minutesWalk: 0, doneCar: 0, doneBus: 0, doneWalk: 0, stranded: 0, rerouted: 0, byPurposeDone: [0, 0, 0, 0, 0], distCar: 0 };
   /** viagens e minutos acumulados da janela recente (zerados pela métrica) */
@@ -119,7 +148,7 @@ export class AgentSystem implements System<World> {
   private pickSchool(x: number, y: number, role: number): number {
     const { city, pop } = this.w;
     const fac = city.facilities;
-    const want = role === ROLE.kinder ? 'osm:kindergarten' : role === ROLE.college ? /osm:(college|university)/ : /osm:school/;
+    const want = role === ROLE.kinder ? 'osm:kindergarten' : role === ROLE.college ? /osm:(college|university)/ : /osm:school|player/;
     const match = (s: string) => (typeof want === 'string' ? s === want : want.test(s));
     let best = -1, bd = 1e18;
     for (let f = 0; f < fac.x.length; f++) {
@@ -141,7 +170,7 @@ export class AgentSystem implements System<World> {
   restoreArrays(n: number, data: Record<string, number[]>) {
     this.allocate(n);
     for (const k of AgentSystem.SAVED) (this as any)[k].set(data[k]);
-    this.n = n;
+    this.n = n; this.recountSchools();
     this.wheel.clear();
     const t = this.w.clock.t;
     for (let a2 = 0; a2 < n; a2++) {
@@ -158,7 +187,7 @@ export class AgentSystem implements System<World> {
   /** remove agentes de uma casa (declínio): marca como inativos */
   removeAgentsAt(homePlace: number, count: number): number {
     let removed = 0;
-    for (let a = 0; a < this.n && removed < count; a++) if (this.alive[a] && this.home[a] === homePlace && this.state[a] === ST.IDLE) { this.alive[a] = 0; removed++; }
+    for (let a = 0; a < this.n && removed < count; a++) if (this.alive[a] && this.home[a] === homePlace && this.state[a] === ST.IDLE) { this.alive[a] = 0; removed++; if (this.school[a] >= 0) { const f = this.w.pop.places.facility[this.school[a]]; if (f >= 0) this.schoolFilled[f] -= this.scale; } }
     return removed;
   }
   private growTo(m: number) {
@@ -174,7 +203,7 @@ export class AgentSystem implements System<World> {
   init(ctx: SimContext<World>) {
     const { bus } = ctx;
     this.w = ctx.world; this.rng = ctx.rng;
-    bus.on('day', ({ weekday }) => this.planDay(weekday));
+    bus.on('day', ({ weekday }) => { this.transferStudents(); this.planDay(weekday); });
     bus.on('minute', ({ minuteOfDay, day }) => this.onMinute(minuteOfDay, day, ctx));
     bus.on('vehicle:arrived', (e) => { if (e.kind === VK.CAR && e.owner >= 0) this.finishTrip(e.owner, ctx); });
     bus.on('vehicle:blocked', (e) => { if (e.kind === VK.CAR) this.reroute(e.owner, e.vehicle, ctx, false); });

@@ -1,13 +1,14 @@
 # Cidade-Sim — POC de simulador de cidade com Maringá/PR real
 
-Simulador estilo *Cities: Skylines*, foco em **sistemas** (não em gráficos): OSM + IBGE (Censo 2022: setores e CNEFE) + simulação própria em TypeScript, modular. Roda no navegador (mapa 2D em canvas, ou cidade em 3D com Three.js). Trânsito é **simulado** (Waze não tem API pública).
+Simulador estilo *Cities: Skylines*, foco em **sistemas** (não em gráficos): OSM + IBGE (Censo 2022: setores e CNEFE) + simulação própria em TypeScript, modular. Roda no navegador, em 3D (Three.js); precisa de WebGL 2. Trânsito é **simulado** (Waze não tem API pública).
 Atribuição visível na UI: © OpenStreetMap contributors e Overture Maps (ODbL) · © Google Open Buildings (CC BY 4.0) e Microsoft · © IBGE.
 
 ## Como rodar
 ```bash
 npm install
 npm run dev            # http://localhost:5173  (dados assados já em public/data)
-npm test               # 30 testes (core, prédios, cruzamentos, grafo, roteamento, tráfego, integração, persistência)
+npm test               # core, prédios, cruzamentos, grafo, tráfego, regras, mandato, integração, persistência
+npx tsx scripts/jogar-mandato.ts mandato tudo   # joga um mandato inteiro sem interface
 npx tsx scripts/bench.ts 24 6   # benchmark headless: 24 h simuladas, escala 6
 npx tsx scripts/diag-transito.ts 8  # onde estão as maiores filas às 8h
 npx tsx scripts/ab-demo.ts      # A/B: fechar a via mais carregada às 06:00
@@ -17,9 +18,10 @@ npm run data           # = data:osm + data:ibge + data:bake  (gera public/data/*
 npm run data:predios
 npm run build          # build de produção
 ```
-Uso: abrir → **60×** (ou Espaço) → ver carros/ônibus/pedestres; comece às 05:30, pico 07–08h. Camada Tráfego mostra vias por congestionamento. Query `?scale=10` = menos agentes (1 agente = 10 pessoas).
+**Jogo:** escolha uma partida. *Primeiro Mandato*: começa com um tutorial de seis passos; depois, um chamado por vez, cada um com uma ferramenta nova, e eleição em até 14 dias. *Mandato completo*: 28 dias, três chamados por semana e tudo liberado. Há também *Destravar a Colombo*, *Só ônibus*, *Orçamento curto* e *Livre* (sem chamados). Começa às 6h45, antes do pico. Regras em [src/mandato/README.md](src/mandato/README.md).
+Teclas: 1 a 7 escolhem a ferramenta, Espaço pausa, Esc fecha o painel. Query `?scale=10` = menos agentes (1 agente = 10 pessoas); `?cenario=livre` pula a tela inicial.
 
-**3D:** botão **🏙 3D** (ou `?3d` na URL). Arrastar = mover, roda = zoom, botão direito (ou Ctrl/Shift) + arrastar = girar e inclinar; no celular, dois dedos dão zoom, giram e inclinam. Clique num prédio para ver altura, uso e **de onde veio cada dado**. O seletor "Prédios" colore por uso, altura ou origem da altura.
+**Mapa:** arrastar = mover, roda = zoom, botão direito (ou Ctrl/Shift) + arrastar = girar e inclinar; no celular, dois dedos dão zoom, giram e inclinam. Clique num prédio para ver altura, uso e **de onde veio cada dado**. No Menu, "Cor dos prédios" colore por uso, altura ou origem da altura.
 
 ## Prédios: o que é real e o que não é
 | | fonte | situação |
@@ -45,10 +47,11 @@ Perímetro urbano do município (772 setores urbanos, bbox −52.075,−23.53,�
 | `trafego` | A*, filas que ocupam espaço, semáforos com fases, preferenciais |
 | `transporte-publico` | linhas OSM, ônibus, embarque/desembarque |
 | `economia` | RCI, atratividade, crescimento, orçamento |
-| `servicos` | cobertura por tempo de viagem |
-| `render` | canvas 2D, camadas, painéis, ferramentas |
+| `servicos` | cobertura a pé, pela rua |
+| `mandato` | chamados, aprovação, eleição, cenários |
+| `render` | interface: painéis, ferramentas, nomes das ruas, textos dos chamados |
 | `predios` | prédios reais por célula de 1 km, carregados sob demanda |
-| `render3d` | cidade em 3D (Three.js, carregado só ao abrir) |
+| `render3d` | o mapa: cidade em 3D (Three.js) |
 | `persistencia` | salvar/carregar |
 `src/sim/` = raiz de composição (`create.ts`), `World` e ações do jogador (`interventions.ts`). `pipeline/` = download + bake + qualidade. Detalhes: [docs/ARQUITETURA.md](docs/ARQUITETURA.md).
 
@@ -58,13 +61,14 @@ Perímetro urbano do município (772 setores urbanos, bbox −52.075,−23.53,�
 - Filas que ocupam espaço e recuam para o cruzamento anterior; 574 semáforos do OSM em 280 cruzamentos com fases e onda verde (tempos estimados); preferenciais e rotatórias.
 - Congestionamento emergente com picos 07–08h e 17–18h; ranking das vias mais lentas; gráfico hoje × ontem.
 - 219 relações de ônibus do OSM com horário sintético, ônibus no tráfego, passageiros embarcando/desembarcando.
-- Intervenções: **fechar rua** (raio 1,5 km, mesmo nome), editar velocidade/faixas de trecho, **nova linha de ônibus**, **nova escola/saúde/segurança** (cobertura antes→depois, custo no orçamento).
+- Intervenções, todas com preço, teto e desfazer por 10 s: **fechar rua** (raio 1,5 km, mesmo nome), velocidade e faixas de trecho, **faixa de ônibus**, **intervalo e retirada de linhas**, **instalar, retirar e ajustar semáforos** (espera do cruzamento antes→depois), **nova linha de ônibus**, **nova escola/saúde/segurança** (cobertura antes→depois).
 - Economia: demanda RCI, atratividade por bairro, crescimento populacional, orçamento diário.
+- Mandato: chamados com lugar, meta e prazo; placar antes × depois de cada obra e de quem perdeu; balanço e cartão do resultado.
 - Salvar/carregar.
 - Cidade em 3D com prédios reais, sombras (computador), dia/noite pelo relógio da simulação e trânsito em movimento.
 
 ## Desempenho
-Headless (Node 24): uma semana (160 h simuladas) em 216 s ≈ **2.700× tempo real** em média, ~1.200× nas horas de dia útil, com ~68 mil agentes, sem travamento da malha; o tráfego custa ≈ todo o tempo (A* ≈ 0,3–0,7 ms/rota; ~700 nós expandidos). Render: camada dinâmica ≈ 0,5 ms/frame; base ≈ 16 ms só ao mover/zoom. 3D em Chrome headless com RTX 4070: 94 fps com 8,1 mi de triângulos; janela de celular 390×844 emulada na mesma GPU: 100 fps. **Não medido em celular real.** O `Engine.advance` limita a simulação a ~10 ms/frame.
+Headless (Node 24): uma semana (160 h simuladas) em 216 s ≈ **2.700× tempo real** em média, ~1.200× nas horas de dia útil, com ~68 mil agentes, sem travamento da malha; o tráfego custa ≈ todo o tempo (A* ≈ 0,3–0,7 ms/rota; ~700 nós expandidos). 3D em Chrome headless com RTX 4070: 94 fps com 8,1 mi de triângulos; janela de celular 390×844 emulada na mesma GPU: 100 fps. **Não medido em celular real.** O `Engine.advance` limita a simulação a ~10 ms/frame.
 
 ## Resultado do A/B (scripts/ab-demo.ts, seed fixa)
 Escala 8, fechando a via mais carregada (Av. Dezenove de Dezembro, trechos num raio de 1,5 km) às 06:00, médias de 7h a 9h: vias arteriais lentas 8,38 → 9,51 km; filas barradas 28 → 34; tempo médio de carro 9,69 → 9,98 min; desvios 311 → 394. É uma seed só: a direção faz sentido, mas a diferença de tempo é pequena e pode ser ruído. Não afirme mais que isso.
@@ -78,20 +82,23 @@ Escala 8, fechando a via mais carregada (Av. Dezenove de Dezembro, trechos num r
 
 ## Limitações conhecidas
 - Trânsito mesoscópico: tempos de semáforo estimados, sem conflito de conversão à esquerda nem conversões proibidas, sem estacionamento, sem bicicleta/moto/táxi; carona implícita para quem não tem opção.
-- Demografia por faixas etárias premissa (não por setor); empregos por heurística (CNEFE por tipo, não por porte real); jobs/escola sem lotação rígida.
+- Demografia por faixas etárias premissa (não por setor); empregos por heurística (CNEFE por tipo, não por porte real); empregos sem lotação rígida.
 - Alunos/empregos sem custo de deslocamento intermunicipal (Sarandi/Paiçandu ficam fora; Maringá é polo regional ⇒ tráfego real é subestimado).
 - Ônibus sem baldeação/tarifa; horários inventados; linhas circulares OSM podem ter sentido ambíguo.
 - Congestionamento não calibrado contra contagens reais; parâmetros fiscais ilustrativos; escala 6 introduz granularidade (agente = 6 pessoas).
 - Crescimento só populacional (não altera prédios/altura); persistência não guarda veículos em trânsito.
 - Terreno plano no 3D (sem relevo); prédio é um volume único, sem recuos; pátios internos são ignorados.
-- 3D não testado em celular real.
+- Preços, metas e aprovação são regras de jogo, sem relação com o orçamento ou a política reais. Vagas por escola são estimadas.
+- Acidentes não são simulados.
+- Sem WebGL 2 o jogo não abre: não há mais mapa 2D de reserva.
+- Não testado em celular real.
 
 ## Próximos passos por subsistema
 - **core:** mover a simulação para Web Worker (Float32Array de posições); replay/determinismo checksum.
 - **geo:** `turn:lanes`; ligar vias por hierarquia (CH) para A* mais rápido.
 - **populacao:** pirâmide etária por setor (`Agregados_por_setores_demografia`) e renda; domicílios vagos do CNEFE; porte real de empregos (RAIS/CAGED se disponível).
 - **agentes:** baldeação, atividades encadeadas, horários de escola por rede (municipal/estadual), motorista × passageiro, bicicleta.
-- **trafego:** conversões (proibidas, à esquerda, faixa por movimento); jogador ajustar/instalar semáforo; calibrar com contagens/ SUMO; roteamento por equilíbrio (iterar dias, como MATSim).
+- **trafego:** conflito de conversão à esquerda e, com ele, conversões proibidas; calibrar com contagens/ SUMO; roteamento por equilíbrio (iterar dias, como MATSim).
 - **transporte-publico:** GTFS real da prefeitura, tarifa, frota limitada, terminais integrados.
 - **economia:** crescimento de lotes/níveis, zoneamento do jogador, impostos configuráveis, valor da terra.
 - **servicos:** lotação, raio por tipo, hospitais de referência, bombeiros separados de polícia.
