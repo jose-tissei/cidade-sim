@@ -1,5 +1,6 @@
 import type { Simulation } from '../sim/create.ts';
 import { FISCAL } from '../economia/params.ts';
+import { busRows } from './call-text.ts';
 import { money, num, pct } from './ui-kit.ts';
 
 /** desenha e baixa o cartão "a Maringá do início × a sua" (PNG 1080×1350) */
@@ -14,7 +15,7 @@ export function resultCard(sim: Simulation) {
   const day = `dia ${sim.engine.clock.day + 1}`;
   T(34, m.rules.days ? `${m.rules.name}: ${s.outcome === 'destaque' || s.outcome === 'reeleito' ? 'mandato renovado' : s.outcome ? 'mandato encerrado' : day}` : `Partida livre, ${day}`, 74, 380, '#fff');
   if (m.rules.days) { T(200, `${num(s.approval)}%`, 70, 740, '#ffc72c', 'left', true); T(34, 'de aprovação', 74, 795, '#dcc6f0'); }
-  const rows: [string, string, string][] = [['Carro no pico', num(s.peak0, 1) + ' min', s.lastPeak ? num(s.lastPeak, 1) + ' min' : '–'], ['Viagens de ônibus', s.bus0 ? pct(s.bus0, 1) : '–', s.busShare ? pct(s.busShare, 1) : '–'], ['Escola a pé', pct(s.cov0[0]), pct(V[0])], ['Saúde a pé', pct(s.cov0[1]), pct(V[1])], ['Segurança a pé', pct(s.cov0[2]), pct(V[2])], ['Caixa', money(m.rules.balance ?? FISCAL.startBalance), money(sim.world.econ.budget.balance)]];
+  const rows: [string, string, string][] = [['Carro no pico', num(s.peak0, 1) + ' min', s.lastPeak ? num(s.lastPeak, 1) + ' min' : '–'], ...busRows(sim.world).map(([a, b, c]): [string, string, string] => [a.replace('Viagens de ônibus na cidade', 'Viagens de ônibus').replace(' por dia', ''), b, c]), ['Escola a pé', pct(s.cov0[0]), pct(V[0])], ['Saúde a pé', pct(s.cov0[1]), pct(V[1])], ['Segurança a pé', pct(s.cov0[2]), pct(V[2])], ['Caixa', money(m.rules.balance ?? FISCAL.startBalance), money(sim.world.econ.budget.balance)]];
   T(28, 'no início', 760, 862, '#dcc6f0', 'right'); T(28, 'agora', 1010, 862, '#dcc6f0', 'right');
   rows.forEach((r, i) => { const y = 918 + i * 58; c.fillStyle = '#3a2350'; c.fillRect(70, y + 17, 940, 2); T(33, r[0], 70, y, '#fff'); T(33, r[1], 760, y, '#dcc6f0', 'right'); T(33, r[2], 1010, y, '#ffc72c', 'right'); });
   T(23, 'Cidade-Sim. Trânsito e resultados 100% simulados. © OpenStreetMap contributors, IBGE', 70, 1310, '#dcc6f0');

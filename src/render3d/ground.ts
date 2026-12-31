@@ -26,7 +26,8 @@ function finish(pos: number[] | Float32Array, col: number[] | Float32Array) {
 }
 
 export const LANE = 3.3;
+/** largura do asfalto com as faixas de AGORA. Mão única de uma faixa fica estreita de propósito: antes todas tinham 8 m e pareciam ter duas. */
 export function linkWidth(w: World, l: number): number {
   const g = w.graph, dirs = g.linkBwd[l] >= 0 ? 2 : 1;
-  return Math.max(g.data.lanes[l] * dirs * LANE + 1.4, g.data.cls[l] <= 2 ? 10 : 8);
+  return Math.max(g.eLanes[g.linkFwd[l]] * dirs * LANE + 1.4, dirs > 1 ? 8 : 5.5);
 }

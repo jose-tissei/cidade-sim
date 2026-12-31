@@ -13,15 +13,17 @@
 <div id="pins"></div>
 
 <div id="hora">
-  <div id="relogio" class="peca"><b class="t" id="hm">--:--</b><div><strong id="wd"></strong><span id="dia"></span></div></div>
+  <div id="hrel"><div id="relogio" class="peca"><b class="t" id="hm">--:--</b><div><strong id="wd"></strong><span id="dia"></span></div></div><button id="brep" class="peca" data-act="replay"></button></div>
   <div id="vel" role="group" aria-label="Velocidade da simulação"></div>
 </div>
 <button id="pico" class="peca" data-act="aba:transito" aria-label="Lentidão agora: ver trânsito"></button>
+<div id="replay" class="peca" role="group" aria-label="Replay"></div>
 <div id="dir"></div>
 
 <ul id="ferr" aria-label="Ferramentas"></ul>
 <div id="fita" class="peca" role="status"></div>
 <div id="cam" role="group" aria-label="Camadas do mapa"></div>
+<div id="zonas" class="peca" aria-label="Cores do zoneamento"></div>
 <div id="vista" role="group" aria-label="Câmera"></div>
 
 <section id="painel" aria-label="Detalhes"><header id="cab"></header><div id="corpo" tabindex="-1"></div><div id="pe"></div></section>
@@ -31,7 +33,7 @@
 <nav id="doca" aria-label="Painéis"></nav>
 <input type="file" id="file" accept=".json" hidden />
 
-<footer id="attr"><span>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap<span class="d"> contributors</span></a>, <a href="https://overturemaps.org" target="_blank" rel="noopener">Overture<span class="d"> Maps</span></a><span class="d"> (ODbL)</span></span><span><span class="d">Prédios: © </span><a href="https://sites.research.google/gr/open-buildings/" target="_blank" rel="noopener">Google<span class="d"> Open Buildings</span></a><span class="d"> (CC BY 4.0)</span>, Microsoft</span><span><span class="d">Lotes: </span><a href="https://geoproc.maringa.pr.gov.br" target="_blank" rel="noopener">Prefeitura<span class="d"> de Maringá</span></a></span><span><span class="d">© </span><a href="https://www.ibge.gov.br" target="_blank" rel="noopener">IBGE</a><span class="d">, Censo 2022</span></span><b>Trânsito 100% simulado<span class="d">, não é dado real</span></b></footer>
+<footer id="attr"><span>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap<span class="d"> contributors</span></a>, <a href="https://overturemaps.org" target="_blank" rel="noopener">Overture<span class="d"> Maps</span></a><span class="d"> (ODbL)</span></span><span><span class="d">Prédios: © </span><a href="https://sites.research.google/gr/open-buildings/" target="_blank" rel="noopener">Google<span class="d"> Open Buildings</span></a><span class="d"> (CC BY 4.0)</span>, Microsoft</span><span><span class="d">Lotes e zoneamento: </span><a href="https://geoproc.maringa.pr.gov.br" target="_blank" rel="noopener">Prefeitura<span class="d"> de Maringá</span></a></span><span><span class="d">© </span><a href="https://www.ibge.gov.br" target="_blank" rel="noopener">IBGE</a><span class="d">, Censo 2022</span></span><b>Trânsito 100% simulado<span class="d">, não é dado real</span></b></footer>
 
 <div id="tut"></div>
 <div id="tela" role="dialog" aria-modal="true" aria-label="Cidade-Sim"></div>

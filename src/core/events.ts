@@ -27,6 +27,8 @@ export interface SimEvents {
   /** ação do jogador; `nodes` = onde (vazio quando não é uma obra viária) */
   'intervention': { label: string; simTime: number; nodes: number[]; cost: number };
   'intervention:undone': { label: string };
+  /** o jogador voltou um lugar ao que era */
+  'intervention:reverted': { label: string; nodes: number[] };
   'mandate:call': { id: number; status: 'aberto' | 'medido' | 'resolvido' | 'vencido' };
   'mandate:week': { n: number };
   'mandate:end': { outcome: string };

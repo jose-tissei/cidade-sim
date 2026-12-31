@@ -4,13 +4,14 @@ export const $ = <T extends HTMLElement>(id: string) => document.getElementById(
 export const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 export const num = (n: number, d = 0) => (+n.toFixed(d) || 0).toLocaleString('pt-BR', { minimumFractionDigits: d, maximumFractionDigits: d }).replace('-', '−');
 export const pct = (v: number, d = 0) => num(v * 100, d) + '%';
-export const money = (v: number) => (v < 0 ? '−' : '') + 'R$ ' + (Math.abs(v) >= 1e6 ? num(Math.abs(v) / 1e6, 1) + ' mi' : num(Math.abs(v) / 1e3) + ' mil');
+export const money = (v: number) => (v < 0 ? '−' : '') + 'R$ ' + (Math.abs(v) >= 1e6 ? num(Math.abs(v) / 1e6, 1) + ' mi' : num(Math.abs(v) / 1e3, Math.abs(v) < 1e4 ? 1 : 0) + ' mil');
 export const sec = (v: number) => (Number.isFinite(v) ? num(v) + ' s' : 'sem dado');
 
 const PATH = {
   inspect: '<circle cx="10" cy="10" r="7"/><path d="m15 15 7 7"/>', close: '<circle cx="12" cy="12" r="9.5"/><path d="M6 12h12" stroke-width="4"/>', signal: '<path d="M7 2h10v20H7z"/><path d="M12 5v3M12 10.500v3M12 16v3" stroke-width="4"/>',
   bus: '<path d="M3 4h18v14H3zM3 12h18M7 18v4M17 18v4"/>', service0: '<path d="M2 9 12 3l10 6-10 6zM6 12v7h12v-7"/>', service1: '<path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z"/>', service2: '<path d="M12 2 3 6v6c0 5 4 8 9 10 5-2 9-5 9-10V6z"/>',
   x: '<path d="m5 5 14 14M19 5 5 19" stroke-width="3"/>', layers: '<path d="m12 3 10 5-10 5L2 8zM2 13l10 5 10-5"/>', city: '<path d="M2 22h20M4 22V11h5v11M11 22l4-20 5 20"/>', flag: '<path d="M5 22V3h14l-4 5 4 5H5"/>',
+  rewind: '<path d="M12 5 4 12l8 7zM21 5l-8 7 8 7z" fill="currentColor" stroke-width="1.5"/>',
   rotL: '<path d="M5 9a8 8 0 1 1-1 7M4 3v7h7"/>', rotR: '<path d="M19 9a8 8 0 1 0 1 7M20 3v7h-7"/>', tiltU: '<path d="M4 3h16M12 21V8M6 13l6-6 6 6"/>', tiltD: '<path d="M4 21h16M12 3v13M6 11l6 6 6-6"/>',
 };
 export type Icon = keyof typeof PATH;

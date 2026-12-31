@@ -1,10 +1,16 @@
 import type { Engine } from '../core/engine.ts';
 import type { World } from './world.ts';
+import type { Probe } from '../trafego/previsao.ts';
 import { FISCAL, speedCap } from '../economia/params.ts';
 import { SERVICE_LABEL, type Project, type Site } from '../servicos/services-system.ts';
 
 /** resultado de uma ação: feita, ou recusada com o motivo (texto para o jogador) */
 export type Result = { ok: true; cost: number } | { ok: false; why: string };
+/** como um lugar estava antes da primeira mexida do jogador; vai no jogo salvo */
+export interface Origin {
+  nodes: number[]; /** nós com semáforo; verde fixado (s), null = automático; [trecho, faixas] */ signal: number[]; green: number | null; lanes: [number, number][];
+  day: number; cost: number; probe?: Probe;
+}
 export interface Undo { label: string; cost: number; day: number; run: () => void }
 const no = (why: string): Result => ({ ok: false, why });
 const mi = (v: number) => (v < 1e6 ? `R$ ${Math.round(v / 1000)} mil` : `R$ ${(v / 1e6).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} mi`);
@@ -31,6 +37,32 @@ export class Interventions {
   undo(): boolean {
     const u = this.last; this.last = null; if (!u || u.day !== this.engine.clock.day) return false;
     u.run(); this.w.econ.spend(-u.cost); this.engine.bus.emit('intervention:undone', { label: u.label }); return true;
+  }
+
+  // ---------------- voltar como estava ----------------
+  private get origins() { return this.w.mandate.s.origins; }
+  origin(nodes: number[]) { return this.origins.find((o) => o.nodes.some((n) => nodes.includes(n))); }
+  /** guarda como o lugar está, se o jogador ainda não mexeu nele; chamar antes da primeira ação */
+  remember(nodes: number[], links: number[], probe?: Probe): Origin {
+    const g = this.w.graph, N = this.w.traffic.nodes, s = N.at[nodes[0]]; let o = this.origin(nodes);
+    if (!o) { this.origins.push((o = { nodes: [...nodes], signal: nodes.filter((n) => g.nodeSignal[n]), green: s >= 0 && N.manual[s] ? N.mainGreen(s) : null, lanes: [], day: this.engine.clock.day, cost: 0, probe })); if (this.origins.length > 60) this.origins.shift(); }
+    for (const l of links) if (!o.lanes.some((x) => x[0] === l)) o.lanes.push([l, g.eLanes[g.linkFwd[l]]]);
+    return o;
+  }
+  /** o lugar está diferente do que era? */
+  changed(o: Origin): boolean {
+    const g = this.w.graph, N = this.w.traffic.nodes, s = N.at[o.nodes[0]]; if (o.nodes.some((n) => (g.nodeSignal[n] === 1) !== o.signal.includes(n)) || o.lanes.some(([l, n]) => g.eLanes[g.linkFwd[l]] !== n)) return true;
+    return s >= 0 && (N.manual[s] ? N.mainGreen(s) : null) !== o.green;
+  }
+  /** o dinheiro volta enquanto o pedido do lugar está aberto ou no mesmo dia da obra */
+  refund(o: Origin) { return o.day === this.engine.clock.day || this.w.mandate.open.some((c) => c.nodes.some((n) => o.nodes.includes(n))) ? o.cost : 0; }
+  /** desfaz tudo o que o jogador mudou neste lugar */
+  revert(o: Origin): number {
+    const w = this.w, g = w.graph, back = this.refund(o), on = o.nodes.filter((n) => o.signal.includes(n) && !g.nodeSignal[n]), off = o.nodes.filter((n) => !o.signal.includes(n) && g.nodeSignal[n]), L = o.lanes.filter(([l, n]) => g.eLanes[g.linkFwd[l]] !== n);
+    if (off.length) w.traffic.setSignal(off, false); if (on.length) w.traffic.setSignal(on, true); for (const [l, n] of L) g.setLinkLanes(l, n);
+    if (L.length) this.engine.bus.emit('road:changed', { links: L.map((x) => x[0]), kind: 'lanes' }); if (w.traffic.nodes.at[o.nodes[0]] >= 0) w.traffic.setGreen(o.nodes[0], o.green);
+    this.engine.bus.emit('signals:changed', { nodes: o.nodes }); this.origins.splice(this.origins.indexOf(o), 1); this.last = null; if (back) w.econ.spend(-back);
+    this.engine.bus.emit('intervention:reverted', { label: w.traffic.nodes.label(o.nodes), nodes: o.nodes }); return back;
   }
 
   // ---------------- vias ----------------
@@ -67,21 +99,22 @@ export class Interventions {
     return this.did(label, cost, () => put(was));
   }
   maxLanes(link: number) { const g = this.w.graph; return Math.min(5, g.baseLanes[g.linkFwd[link]] + 1); }
-  lanesCost(link: number, lanes: number) {
-    const g = this.w.graph, e = g.linkFwd[link], km = (g.data.len[link] / 1000) * (g.linkBwd[link] >= 0 ? 2 : 1);
+  lanesCost(link: number | number[], lanes: number): number {
+    if (Array.isArray(link)) return link.reduce((a, l) => a + this.lanesCost(l, lanes), 0); const g = this.w.graph, e = g.linkFwd[link], km = (g.data.len[link] / 1000) * (g.linkBwd[link] >= 0 ? 2 : 1);
     return Math.round((lanes > g.eLanes[e] && lanes > g.baseLanes[e] ? FISCAL.laneBuildKm : FISCAL.lanePaintKm) * km);
   }
-  setLanes(link: number, lanes: number): Result {
-    const g = this.w.graph, was = g.eLanes[g.linkFwd[link]], cost = this.lanesCost(link, lanes);
+  /** um trecho, ou vários seguidos da mesma rua numa obra só */
+  setLanes(link: number | number[], lanes: number): Result {
+    const g = this.w.graph, L = Array.isArray(link) ? link : [link], was = L.map((l) => g.eLanes[g.linkFwd[l]]), cost = this.lanesCost(link, lanes);
     if (!this.free) {
       if (this.blocked.lanes) return no(this.blocked.lanes);
-      if (lanes < 2 && g.busLane[g.linkFwd[link]]) return no('Apague antes a faixa de ônibus.');
+      if (lanes < 2 && L.some((l) => g.busLane[g.linkFwd[l]])) return no('Apague antes a faixa de ônibus.');
       if (lanes < 1) return no('A via precisa de pelo menos uma faixa.');
-      if (lanes > this.maxLanes(link)) return no('Só cabe uma faixa a mais que a original.');
+      if (L.some((l) => lanes > this.maxLanes(l))) return no('Só cabe uma faixa a mais que a original.');
       const w = this.cant(cost); if (w) return no(w);
     }
-    const put = (n: number) => { g.setLinkLanes(link, n); this.engine.bus.emit('road:changed', { links: [link], kind: 'lanes' }); };
-    put(lanes); this.pay(cost); const label = `${g.name(link)}: ${lanes} ${lanes > 1 ? 'faixas' : 'faixa'} por sentido`; this.mark(label, [g.data.a[link], g.data.b[link]], cost);
+    const put = (n: number[]) => { L.forEach((l, i) => g.setLinkLanes(l, n[i])); this.engine.bus.emit('road:changed', { links: L, kind: 'lanes' }); };
+    put(L.map(() => lanes)); this.pay(cost); const label = `${g.name(L[0])}: ${lanes} ${lanes > 1 ? 'faixas' : 'faixa'} por sentido`; this.mark(label, L.flatMap((l) => [g.data.a[l], g.data.b[l]]), cost);
     return this.did(label, cost, () => put(was));
   }
 

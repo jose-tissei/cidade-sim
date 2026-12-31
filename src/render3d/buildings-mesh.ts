@@ -124,9 +124,11 @@ export function buildingMaterial(u: FacadeUniforms): THREE.MeshLambertMaterial {
   const m = new THREE.MeshLambertMaterial({ vertexColors: true });
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, u);
-    s.vertexShader = 'attribute float aFac;\nvarying float vFac;\nvarying vec2 vM;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvFac = aFac; vM = uv;');
-    s.fragmentShader = `varying float vFac;\nvarying vec2 vM;\nuniform float uNight;\nuniform float uLit;\nvec3 gGlow = vec3(0.0);\n` + s.fragmentShader
+    // uClean: na vista de longe com zoneamento, o que é baixo afunda no mapa e só os prédios altos ficam de pé, em branco
+    s.vertexShader = 'attribute float aFac;\nuniform float uClean;\nvarying float vSunk;\nvarying float vFac;\nvarying vec2 vM;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvFac = aFac; vM = uv; { float tall = smoothstep(9.0, 15.0, position.y); vSunk = (1.0 - tall) * step(0.5, normal.y) * uClean; transformed.y *= mix(1.0, tall, uClean); }');
+    s.fragmentShader = `varying float vFac;\nvarying vec2 vM;\nuniform float uNight;\nuniform float uLit;\nuniform float uClean;\nvarying float vSunk;\nvec3 gGlow = vec3(0.0);\n` + s.fragmentShader
       .replace('#include <color_fragment>', `#include <color_fragment>
+      if (vSunk > 0.97) discard;
       { float ft = floor(vFac + 0.001), sd = fract(vFac);
         if (ft > 0.5) {
           vec2 sz, lo, hi;
@@ -142,8 +144,9 @@ export function buildingMaterial(u: FacadeUniforms): THREE.MeshLambertMaterial {
           vec3 glass = ft > 2.5 && ft < 3.5 ? vec3(0.16, 0.17, 0.19) : mix(vec3(0.05, 0.08, 0.12), vec3(0.16, 0.22, 0.28), r);
           diffuseColor.rgb = mix(diffuseColor.rgb, glass, win * 0.85);
           if (ft > 1.5 && ft < 2.5) diffuseColor.rgb *= 1.0 - 0.18 * lod * (1.0 - smoothstep(0.05, 0.05 + fw.y, f.y));
-          gGlow = vec3(1.0, 0.66, 0.3) * win * uNight * mix(uLit, step(r, uLit), lod) * (ft > 2.5 ? 0.35 : 0.9);
-        } }`)
+          gGlow = (1.0 - uClean) * vec3(1.0, 0.66, 0.3) * win * uNight * mix(uLit, step(r, uLit), lod) * (ft > 2.5 ? 0.35 : 0.9);
+        } }
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.93, 0.91, 0.96), uClean);`)
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += gGlow;');
   };
   return m;

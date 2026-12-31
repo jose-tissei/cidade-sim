@@ -13,7 +13,26 @@ const CLS_OF: Record<string, number> = {
   tertiary: 4, tertiary_link: 4, unclassified: 5, residential: 6, living_street: 7,
 };
 const DEFAULT_SPEED = [80, 70, 60, 50, 40, 30, 30, 20];
-const DEFAULT_LANES = [2, 2, 2, 1, 1, 1, 1, 1]; // por sentido
+const DEFAULT_LANES = [2, 2, 2, 1, 1, 1, 1, 1]; // por sentido, quando nada na cidade serve de comparação
+/** de onde veio o número de faixas: registrado no OSM, registrado em outro trecho da mesma via, ou o mais comum em vias do mesmo tipo */
+export const LANE_SRC = { tag: 0, street: 1, kind: 2 } as const;
+const isOneway = (t: Record<string, string>) => ['yes', '1', 'true', '-1'].includes(t.oneway) || (t.oneway !== 'no' && (t.junction === 'roundabout' || t.highway === 'motorway'));
+/** faixas por sentido registradas neste trecho, ou 0 */
+function taggedLanes(t: Record<string, string>): number {
+  const n = parseInt(t.lanes ?? ''); if (isOneway(t)) return n > 0 ? Math.min(n, 6) : 0;
+  const f = parseInt(t['lanes:forward'] ?? ''), b = parseInt(t['lanes:backward'] ?? ''); return f > 0 && b > 0 ? Math.min(Math.max(f, b), 5) : n > 0 ? Math.min(Math.max(1, Math.ceil(n / 2)), 5) : 0;
+}
+/** Completa as faixas que o OSM não informa com o que ele informa por perto: primeiro a mesma via, depois o mesmo tipo de via. Só compara mão única com mão única. */
+function laneGuess(ways: OsmWay[]): (t: Record<string, string>) => { lanes: number; src: number } {
+  const T = new Map<string, Map<number, number>>(), way = (t: Record<string, string>) => (t.name ? `n${t.name}|${isOneway(t)}` : ''), kind = (t: Record<string, string>) => `k${t.highway}|${isOneway(t)}`;
+  for (const w of ways) {
+    const t = w.tags!, n = taggedLanes(t); if (!n) continue; let m = 0; const g = w.geometry!, c = Math.cos((g[0].lat * Math.PI) / 180); for (let i = 1; i < g.length; i++) m += Math.hypot(g[i].lat - g[i - 1].lat, (g[i].lon - g[i - 1].lon) * c) * 111195;
+    for (const k of [way(t), kind(t)]) if (k) { let q = T.get(k); if (!q) T.set(k, (q = new Map())); q.set(n, (q.get(n) ?? 0) + m); }
+  }
+  /** o valor com mais metros registrados; menos de `min` m não basta */
+  const most = (k: string, min: number) => { const q = T.get(k); if (!k || !q) return 0; let s = 0, b = 0, bm = 0; for (const [n, m] of q) { s += m; if (m > bm) { bm = m; b = n; } } return s >= min ? b : 0; };
+  return (t) => { const n = taggedLanes(t); if (n) return { lanes: n, src: LANE_SRC.tag }; const s = most(way(t), 50), k = most(kind(t), 1000) || DEFAULT_LANES[CLS_OF[t.highway]]; return s ? { lanes: Math.min(s, k + 1) /* um trecho largo não alarga a via inteira */, src: LANE_SRC.street } : { lanes: k, src: LANE_SRC.kind }; };
+}
 
 export interface RoadQuality {
   ways: number; links: number; lengthKm: number;
@@ -65,8 +84,8 @@ export function buildRoadGraph(ways: OsmWay[], proj: Projection, signalsLonLat: 
     return id;
   };
 
-  interface Link { a: number; b: number; pts: number[]; len: number; lanes: number; speed: number; cls: number; oneway: number; round: number; layer: number; name: string }
-  const links: Link[] = [];
+  interface Link { a: number; b: number; pts: number[]; len: number; lanes: number; src: number; speed: number; cls: number; oneway: number; round: number; layer: number; name: string }
+  const links: Link[] = [], guess = laneGuess(usable);
   for (const w of usable) {
     const t = w.tags!;
     const cls = CLS_OF[t.highway];
@@ -84,15 +103,7 @@ export function buildRoadGraph(ways: OsmWay[], proj: Projection, signalsLonLat: 
     else if (t.oneway === '-1') { oneway = 1; rev = true; q.withOnewayTag++; }
     else if (t.oneway === 'no') q.withOnewayTag++;
     else if (t.junction === 'roundabout' || t.highway === 'motorway') { oneway = 1; q.onewayImplied++; }
-    let lanes = DEFAULT_LANES[cls];
-    const lt = parseInt(t.lanes ?? '');
-    if (oneway) { if (lt > 0) lanes = Math.min(lt, 6); else q.lanesDefault++; }
-    else {
-      const lf = parseInt(t['lanes:forward'] ?? ''), lb = parseInt(t['lanes:backward'] ?? '');
-      if (lf > 0 && lb > 0) lanes = Math.min(Math.max(lf, lb), 5);
-      else if (lt > 0) lanes = Math.min(Math.max(1, Math.ceil(lt / 2)), 5);
-      else q.lanesDefault++;
-    }
+    const { lanes, src } = guess(t); if (src) q.lanesDefault++;
     const speed = ms ?? DEFAULT_SPEED[cls];
 
     const g = w.geometry!;
@@ -109,7 +120,7 @@ export function buildRoadGraph(ways: OsmWay[], proj: Projection, signalsLonLat: 
       for (let k = 2; k < pts.length; k += 2) len += Math.hypot(pts[k] - pts[k - 2], pts[k + 1] - pts[k - 1]);
       const a = getNode(seg[0]), b = getNode(seg[seg.length - 1]);
       if (len < 1 || (a === b && len < 40)) continue;
-      links.push({ a, b, pts: simplifyLine(pts, 1.5), len, lanes, speed, cls, oneway, round: t.junction === 'roundabout' || t.junction === 'circular' ? 1 : 0, layer: layerOf(t), name: t.name ?? t.ref ?? '' });
+      links.push({ a, b, pts: simplifyLine(pts, 1.5), len, lanes, src, speed, cls, oneway, round: t.junction === 'roundabout' || t.junction === 'circular' ? 1 : 0, layer: layerOf(t), name: t.name ?? t.ref ?? '' });
       q.byClass[cn].km += len / 1000;
     }
   }
@@ -158,12 +169,12 @@ export function buildRoadGraph(ways: OsmWay[], proj: Projection, signalsLonLat: 
 
   // --- compacta nós ---
   const remap = new Int32Array(N).fill(-1);
-  const R: RoadsData = { nodeX: [], nodeY: [], nodeSignal: [], a: [], b: [], len: [], lanes: [], speed: [], cls: [], oneway: [], round: [], layer: [], nameIdx: [], names: [], geomOff: [0], geom: [] };
+  const R: RoadsData = { nodeX: [], nodeY: [], nodeSignal: [], a: [], b: [], len: [], lanes: [], laneSrc: [], speed: [], cls: [], oneway: [], round: [], layer: [], nameIdx: [], names: [], geomOff: [0], geom: [] };
   const nameMap = new Map<string, number>();
   const r1 = (v: number) => Math.round(v * 10) / 10;
   for (const l of kept) {
     for (const n of [l.a, l.b]) if (remap[n] < 0) { remap[n] = R.nodeX.length; R.nodeX.push(r1(nodeX[n])); R.nodeY.push(r1(nodeY[n])); R.nodeSignal.push(0); }
-    R.a.push(remap[l.a]); R.b.push(remap[l.b]); R.len.push(r1(l.len)); R.lanes.push(l.lanes); R.speed.push(Math.round(l.speed)); R.cls.push(l.cls); R.oneway.push(l.oneway); R.round!.push(l.round); R.layer!.push(l.layer);
+    R.a.push(remap[l.a]); R.b.push(remap[l.b]); R.len.push(r1(l.len)); R.lanes.push(l.lanes); R.laneSrc!.push(l.src); R.speed.push(Math.round(l.speed)); R.cls.push(l.cls); R.oneway.push(l.oneway); R.round!.push(l.round); R.layer!.push(l.layer);
     let ni = -1;
     if (l.name) { ni = nameMap.get(l.name) ?? -1; if (ni < 0) { ni = R.names.length; R.names.push(l.name); nameMap.set(l.name, ni); } }
     R.nameIdx.push(ni);

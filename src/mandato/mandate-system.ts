@@ -3,6 +3,8 @@ import type { World } from '../sim/world.ts';
 import { SERVICE_LABEL } from '../servicos/services-system.ts';
 import { makeRng, type Rng } from '../geo/geom.ts';
 import { PeakStats, PEAK_H } from './peak-stats.ts';
+import { TrafficLog } from './traffic-log.ts';
+import type { Origin } from '../sim/interventions.ts';
 import { LESSONS, scenario, type Lesson, type Scenario, type Step, type Tool } from './scenarios.ts';
 import BASE from './base.json';
 
@@ -19,8 +21,8 @@ export interface Call {
   lesson?: Lesson;
   /** conserto que resolveu na medição prévia, e o trecho a alargar na lição de faixas */
   fix?: string; link?: number;
-  /** linha de ônibus do chamado */
-  line?: number;
+  /** linha de ônibus do chamado; intervalo no começo (min); [intervalo, embarques] de cada dia útil medido */
+  line?: number; headway?: number; tries?: [number, number][];
   opened: number; due: number;
 }
 /** placar de uma obra viária: espera do pico antes × depois, no local e nos vizinhos */
@@ -42,6 +44,10 @@ export interface MandateState {
   stage2: boolean;
   /** embarques da linha do chamado: total até a última virada e no último dia útil inteiro */
   ride: { mark: number; day: number };
+  /** lugares em que o jogador mexeu, como eram antes */
+  origins: Origin[];
+  /** o jogador já aprendeu a usar o replay (partida guiada) */
+  coached: boolean;
 }
 
 export const RULES = { start: 50, gain: 36, loss: 48, workdays: 5, cut: 0.8, win: 60, star: 75, lose: 25, redDays: 7, covGoal: 0.7, covRadius: 700, rideGoal: 1.5,
@@ -49,7 +55,7 @@ export const RULES = { start: 50, gain: 36, loss: 48, workdays: 5, cut: 0.8, win
   lesson: 3, vote: 10,
   /** obra que piora um cruzamento vizinho tira pontos, fora da partida guiada */
   harm: 2,
-  /** lições: verde mínimo da via A (s) e intervalo do ônibus (min) que o texto pede */
+  /** lições: um verde da via A (s) e um intervalo do ônibus (min) que bastam; o jogador não os vê, servem aos testes */
   green: 30, headway: 12 };
 /** linha da lição de ônibus */
 const LESSON_LINE = '222';
@@ -71,13 +77,13 @@ export class MandateSystem implements System<World> {
   readonly name = 'mandato';
   readonly rules: Scenario;
   s: MandateState;
-  peaks!: PeakStats; private ctx!: SimContext<World>;
+  peaks!: PeakStats; /** trânsito gravado, para o replay */ log!: TrafficLog; private ctx!: SimContext<World>;
   private w!: World; private rng: Rng; private bases = new Map<number, number>(B.waits);
   private trip = { n: 0, min: 0, all: 0, bus: 0 };
 
   constructor(id: string | undefined, seed: number) {
     this.rules = scenario(id); this.rng = makeRng(seed + 77);
-    this.s = { approval: this.rules.start ?? RULES.start, calls: [], works: [], weeks: [], used: [], usedPlaces: [], red: 0, outcome: null, ended: -1, cov0: [], covWeek: [], peak0: 0, peakSum: 0, peakN: 0, lastPeak: 0, bus0: 0, busShare: 0, rng: 0, nextId: 1, queue: [], taught: [], free: false, stage2: false, ride: { mark: 0, day: 0 } };
+    this.s = { approval: this.rules.start ?? RULES.start, calls: [], works: [], weeks: [], used: [], usedPlaces: [], red: 0, outcome: null, ended: -1, cov0: [], covWeek: [], peak0: 0, peakSum: 0, peakN: 0, lastPeak: 0, bus0: 0, busShare: 0, rng: 0, nextId: 1, queue: [], taught: [], free: false, stage2: false, ride: { mark: 0, day: 0 }, origins: [], coached: false };
   }
   /** pontos por chamado resolvido ou vencido: atender todos soma 36, perder todos tira 48, em qualquer cenário */
   get solve() { return Math.round(RULES.gain / this.total); }
@@ -95,8 +101,8 @@ export class MandateSystem implements System<World> {
   /** o jogador já fez o que o chamado pede; falta o tempo passar e medir */
   acted(c: Call): boolean {
     const N = this.w.traffic.nodes, F = this.w.city.facilities;
-    if (c.kind === 'transito') { const s = N.at[c.nodes[0]]; return this.s.works.some((k) => k.day >= c.opened && k.nodes.some((n) => c.nodes.includes(n))) && !(c.lesson === 'verde' && s >= 0 && N.manual[s] && N.mainGreen(s) < RULES.green); }
-    if (c.kind === 'onibus') return this.w.transit.lines[c.line!].headwayPeak <= RULES.headway;
+    if (c.kind === 'transito') { const s = N.at[c.nodes[0]]; return this.s.works.some((k) => k.day >= c.opened && k.nodes.some((n) => c.nodes.includes(n))) && !(c.lesson === 'verde' && s >= 0 && N.manual[s] && N.mainGreen(s) === LESSONS.verde.green); }
+    if (c.kind === 'onibus') return this.w.transit.lines[c.line!].headwayPeak < (c.headway ?? 0);
     if (this.work(c)) return true;
     if (c.kind === 'escola') for (let f = 0; f < F.x.length; f++) if (F.source[f] === 'player' && F.type[f] === 0 && Math.hypot(F.x[f] - c.x, F.y[f] - c.y) < 1500) return true;
     return false;
@@ -114,16 +120,17 @@ export class MandateSystem implements System<World> {
   get open() { return this.s.calls.filter((c) => c.status === 'aberto'); }
 
   init(ctx: SimContext<World>) {
-    this.w = ctx.world; this.ctx = ctx; const { bus, clock } = ctx, s = this.s; this.peaks = new PeakStats(this.w);
+    this.w = ctx.world; this.ctx = ctx; const { bus, clock } = ctx, s = this.s; this.peaks = new PeakStats(this.w); this.log = new TrafficLog(this.w);
     if (this.rules.balance) this.w.econ.budget.balance = this.rules.balance;
     if (this.rules.transfer) this.w.econ.transferPerCapita = this.rules.transfer;
     if (this.rules.weeks) for (const L of Object.values(LESSONS)) if (L.green) { this.w.traffic.setGreen(L.node!, L.green); for (const n of this.w.traffic.nodes.nodesAt(L.node!)) this.bases.set(n, L.wait!); }
     s.cov0 = this.w.services.cityCoverage.slice(0, 3); s.covWeek = [...s.cov0]; if (this.w.config.scale === B.scale) s.peak0 = B.peak;
     const inPeak = () => !clock.isWeekend && clock.hour >= PEAK_H[0] && clock.hour < PEAK_H[1];
-    bus.on('minute', ({ minuteOfDay }) => { if (inPeak()) this.peaks.sample(); if (minuteOfDay === PEAK_H[1] * 60 && !clock.isWeekend) this.closePeak(ctx); });
+    bus.on('minute', ({ minuteOfDay }) => { this.log.minute(clock.day, minuteOfDay); if (inPeak()) this.peaks.sample(); if (minuteOfDay === PEAK_H[1] * 60 && !clock.isWeekend) this.closePeak(ctx); });
     bus.on('trip:end', (e) => { if (e.mode === 'car' && inPeak()) { this.trip.n++; this.trip.min += e.minutes; } if (!clock.isWeekend) { this.trip.all++; if (e.mode === 'bus') this.trip.bus++; } });
     bus.on('intervention', (e) => { if (e.nodes.length) this.addWork(e.label, e.cost, e.nodes); this.flow(ctx); });
     bus.on('intervention:undone', (e) => { const i = this.s.works.map((x) => x.label).lastIndexOf(e.label); if (i >= 0) this.s.works.splice(i, 1); });
+    bus.on('intervention:reverted', (e) => { this.s.works = this.s.works.filter((k) => k.done || !k.nodes.some((n) => e.nodes.includes(n))); });
     bus.on('services:updated', () => this.checkServices(ctx));
     bus.on('day', ({ day }) => this.onDay(day, ctx));
     if (this.on) this.openWeek(clock.day, ctx);
@@ -185,7 +192,7 @@ export class MandateSystem implements System<World> {
     if (t in LESSONS) {
       const l = t as Lesson, L = LESSONS[l]; if (!this.s.taught.includes(l)) this.s.taught.push(l);
       c = L.node !== undefined ? this.trafficCall(day, [L.node]) : l === 'escola' ? this.schoolCall(day) : l === 'onibus' ? this.busCall(day) : this.coverCall(day, l === 'saude' ? 1 : 2);
-      if (c) { c.lesson = l; c.need = 1; c.link = L.link; }
+      if (c) { c.lesson = l; c.need = 1; c.link = L.link; if (L.cut) c.goal = c.base * L.cut; }
     } else {
       const traffic = t === 't' || (t === '?' && this.rng.next() < 0.5);
       c = traffic ? this.trafficCall(day) ?? this.serviceCall(day) : this.serviceCall(day) ?? this.trafficCall(day);
@@ -197,7 +204,9 @@ export class MandateSystem implements System<World> {
   private trafficCall(day: number, only?: number[]): Call | null {
     const N = this.w.traffic.nodes, g = this.w.graph;
     const kept = this.rules.weeks?.flat().map((l) => LESSONS[l as Lesson]?.node) ?? []; // cruzamentos guardados para as lições
-    const ok = B.pool.filter((p) => (only ? only.includes(p.node) : !kept.includes(p.node)) && !this.s.used.includes(p.node) && (only || !this.peaks.days.length || this.peaks.wait(N.nodesAt(p.node)) >= 0.9 * p.wait));
+    const own = Object.values(LESSONS).filter((l) => l.node !== undefined && l.wait && !B.pool.some((p) => p.node === l.node)).map((l) => ({ node: l.node!, wait: l.wait!, fix: l.link !== undefined ? 'faixas' : 'verde+' })); // lições fora da lista medida
+    const off = (p: { node: number; fix: string }) => p.fix.startsWith('sinal') && N.at[p.node] >= 0; // só se resolve retirando o semáforo, o que a partida guiada não ensina
+    const ok = [...B.pool, ...(only ? own : [])].filter((p) => (only ? only.includes(p.node) : !kept.includes(p.node) && (this.can('unsignal') || !off(p))) && !this.s.used.includes(p.node) && (only || !this.peaks.days.length || this.peaks.wait(N.nodesAt(p.node)) >= 0.9 * p.wait));
     const pref = this.rules.nodes && !only ? ok.filter((p) => this.rules.nodes!.includes(p.node)) : this.rules.street ? ok.filter((p) => N.streets(N.nodesAt(p.node)).some((x) => x.includes(this.rules.street!))) : [];
     const L = pref.length ? pref : ok; if (!L.length) return null;
     const p = L[Math.min(L.length - 1, Math.floor(this.rng.next() ** 1.5 * L.length))]; // a lista vem do pior para o melhor
@@ -218,7 +227,7 @@ export class MandateSystem implements System<World> {
   /** aumentar em 50% os embarques da linha num dia útil inteiro */
   private busCall(day: number): Call | null {
     const l = this.lessonLine; if (!l || this.s.ride.day < 100) return null; const c = this.blank(day), m = l.stopX.length >> 1;
-    c.kind = 'onibus'; c.line = l.id; c.title = `Linha ${l.ref}`; c.x = l.stopX[m]; c.y = l.stopY[m]; c.base = c.now = this.s.ride.day; c.goal = Math.round(c.base * RULES.rideGoal); return c;
+    c.kind = 'onibus'; c.line = l.id; c.headway = l.headwayPeak; c.tries = [[l.headwayPeak, Math.round(this.s.ride.day)]]; c.title = `Linha ${l.ref}`; c.x = l.stopX[m]; c.y = l.stopY[m]; c.base = c.now = this.s.ride.day; c.goal = Math.round(c.base * RULES.rideGoal); return c;
   }
   private coverCall(day: number, only?: number): Call | null {
     const S = this.w.city.sectors, V = this.w.services, type = only ?? 1 + this.rng.int(2), L: number[] = []; let i = -1, v = 1, name = '';
@@ -251,7 +260,7 @@ export class MandateSystem implements System<World> {
     if (!this.on) return;
     const l = this.lessonLine; if (l) { const n = this.boarded(l.id); if ((day + 6) % 7 < 5) s.ride.day = Math.max(0, n - s.ride.mark); s.ride.mark = n; }
     for (const c of this.open) {
-      if (c.kind === 'onibus' && (day + 6) % 7 < 5) { c.now = s.ride.day; c.seen.push(c.now); if (c.now >= c.goal) { this.resolve(c, ctx); continue; } ctx.bus.emit('mandate:call', { id: c.id, status: 'medido' }); }
+      if (c.kind === 'onibus' && (day + 6) % 7 < 5) { c.now = s.ride.day; c.seen.push(c.now); (c.tries ??= []).push([this.w.transit.lines[c.line!].headwayPeak, Math.round(c.now)]); if (c.tries.length > 5) c.tries.splice(1, 1); if (c.now >= c.goal) { this.resolve(c, ctx); continue; } ctx.bus.emit('mandate:call', { id: c.id, status: 'medido' }); }
       if (c.kind === 'escola') { c.now = this.w.agents.schoolExcess(c.facility); if (c.now === 0) { this.resolve(c, ctx); continue; } }
       if (day >= c.due) { c.status = 'vencido'; s.approval = clamp(s.approval - this.loss(c), 0, 100); ctx.bus.emit('mandate:call', { id: c.id, status: c.status }); }
     }

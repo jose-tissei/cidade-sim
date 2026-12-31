@@ -5,10 +5,10 @@ export type Lesson = 'saude' | 'instalar' | 'verde' | 'escola' | 'faixas' | 'oni
 /** o que o jogador pode usar */
 export type Tool = 'service0' | 'service1' | 'service2' | 'signal' | 'green' | 'unsignal' | 'lanes' | 'speed' | 'buslane' | 'headway' | 'bus' | 'close';
 export type Step = 't' | 's' | '?' | Lesson;
-/** lição → o que ela libera e, no trânsito, o cruzamento conferido (o conserto ensinado basta em 3 dias úteis, com 2 sementes) */
-export const LESSONS: Record<Lesson, { frees: Tool; node?: number; link?: number; /** começa com o sinal fixo neste verde (s), e a espera medida assim */ green?: number; wait?: number }> = {
-  saude: { frees: 'service1' }, instalar: { frees: 'signal', node: 11042 }, verde: { frees: 'green', node: 10535, green: 15, wait: 28 }, escola: { frees: 'service0' },
-  faixas: { frees: 'lanes', node: 3085, link: 27170 }, onibus: { frees: 'headway' }, seguranca: { frees: 'service2' },
+/** lição → o que ela libera e, no trânsito, o cruzamento conferido (o conserto ensinado basta em 2 dias úteis, com 4 sementes) */
+export const LESSONS: Record<Lesson, { frees: Tool; node?: number; link?: number; /** começa com o sinal fixo neste verde (s), e a espera medida assim */ green?: number; /** espera medida (s), com esse verde se houver */ wait?: number; /** meta = espera × isto (sem isto, a de todo pedido) */ cut?: number }> = {
+  saude: { frees: 'service1' }, instalar: { frees: 'signal', node: 11042 }, verde: { frees: 'green', node: 10535, green: 15, wait: 32 }, escola: { frees: 'service0' },
+  /* a Avenida Morangueira passa de 3 para 2 faixas antes do sinal, segundo o OSM */ faixas: { frees: 'lanes', node: 11945, link: 18621, wait: 5, cut: 0.88 }, onibus: { frees: 'headway' }, seguranca: { frees: 'service2' },
 };
 export type ScenarioId = 'mandato' | 'completo' | 'colombo' | 'onibus' | 'curto' | 'livre';
 export interface Scenario {
@@ -32,7 +32,7 @@ export interface Scenario {
 }
 export const SCENARIOS: Scenario[] = [
   { id: 'mandato', name: 'Primeiro Mandato', text: 'Comece por aqui. 14 dias até a eleição, com uma ferramenta nova de cada vez.', days: 14, start: 40, calls: [],
-    weeks: [['saude', 'instalar', 'verde', 'escola', 'faixas', 'onibus', 'seguranca'], ['t', 't', 's']], nodes: [1461, 1010] },
+    weeks: [['saude', 'instalar', 'verde', 'escola', 'faixas', 'onibus', 'seguranca'], ['t', 't', 's']], nodes: [742, 1356, 1051] },
   { id: 'completo', name: 'Mandato completo', text: 'Para quem já sabe jogar. Tudo liberado e três chamados por semana.', days: 28, calls: ['t', 's', '?'] },
   { id: 'colombo', name: 'Destravar a Colombo', text: '14 dias só com chamados de trânsito, a começar pela Avenida Colombo.', days: 14, calls: ['t', 't', 't'], street: 'Colombo' },
   { id: 'onibus', name: 'Só ônibus', text: '14 dias sem mexer em faixa, velocidade ou semáforo. A meta é levar mais gente de ônibus.', days: 14, calls: ['s', 's'], busShare: 0.12,

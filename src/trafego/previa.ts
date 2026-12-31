@@ -3,7 +3,7 @@ import { makeRng } from '../geo/geom.ts';
 import { CYCLE_S, gapCapacity } from './intersections.ts';
 import { JAM_M, satOf } from './traffic-system.ts';
 
-/** movimento da rede num instante do pico: carros por hora e espera (s) por aresta */
+/** movimento da rede num instante: carros por hora e espera (s) por aresta */
 export interface PeakSnap { inflow: Float32Array; wait: Float32Array; /** faixas naquele dia */ lanes: Uint8Array }
 export interface PreviewCar { path: number[]; cum: number[]; /** m desde o começo do trajeto */ s: number; v: number; lane: number; id: number }
 interface Approach { e: number; chain: number[]; len: number; lanes: number; Q: PreviewCar[][]; next: number; rate: number; outside: number; /** maior fila do ciclo passado e do atual */ was: number; now: number; /** até onde a fila de fora cresce */ most: number; free: number[]; exits: { path: number[]; w: number }[]; heat: Float32Array }
@@ -25,13 +25,13 @@ export function upstream(w: World, e: number, dist: number): number[] {
 }
 
 /**
- * Prévia de UM cruzamento no pior momento do último pico: os carros chegam no ritmo medido e obedecem ao controle de AGORA (tempo do sinal,
- * faixas, preferência), então a fila reage na hora ao que o jogador muda. É só imagem: não mexe na simulação da cidade nem no resultado das 9h.
+ * Replay de UM cruzamento: os carros chegam no ritmo gravado em `snap` (que o replay vai atualizando) e obedecem ao controle de AGORA (tempo do
+ * sinal, faixas, preferência), então a fila reage na hora ao que o jogador muda. É só imagem: não mexe na simulação da cidade nem no resultado das 9h.
  */
 export class JunctionPreview {
   t: number; readonly edges = new Set<number>(); private A: Approach[] = []; private rng = makeRng(7); private nextId = 0; private acc = 0; private sig = '';
-  constructor(private w: World, readonly nodes: number[], readonly approaches: number[], private snap: PeakSnap) {
-    this.t = 0; this.build(); for (let i = 0; i < 480 / DT; i++) this.step();
+  constructor(private w: World, readonly nodes: number[], readonly approaches: number[], private snap: PeakSnap, /** hora de começo (s do dia); os 8 min antes dela formam a fila */ start = 480) {
+    this.t = Math.round((start - 480) / DT) * DT; this.build(); for (let i = 0; i < 480 / DT; i++) this.step();
   }
   /** o que muda o trajeto ou a largura; o tempo do sinal é lido a cada passo */
   private layout() { const g = this.w.graph; return this.approaches.map((e) => `${g.carLanes(e)}${g.closed[e]}`).join() + this.w.traffic.nodes.version; }
@@ -63,8 +63,10 @@ export class JunctionPreview {
     return out;
   }
 
+  /** o movimento em `snap` mudou */
+  feed() { const { inflow, wait } = this.snap, g = this.w.graph; for (const a of this.A) { const q = inflow[a.e] / 3600; a.most = Math.max(5, Math.round(q * wait[a.e])); a.rate = g.closed[a.e] ? 0 : q * (1 + wait[a.e] / 600); if (a.next > this.t + 60) a.next = this.t; } }
   /** avança `s` segundos simulados */
-  advance(s: number) { this.acc = Math.min(5, this.acc + s); while (this.acc >= DT) { this.acc -= DT; this.step(); } }
+  advance(s: number) { this.acc = Math.min(40, this.acc + s); while (this.acc >= DT) { this.acc -= DT; this.step(); } }
   /** s já passados desde o último passo: o desenho adianta os carros por este tanto */
   get lead() { return this.acc; }
 
@@ -76,7 +78,8 @@ export class JunctionPreview {
       // quem cede: a mesma capacidade por brechas do modelo; nos demais, o ritmo sai do próprio arranque da fila
       const S = this.snap, gap = give ? Math.min(sat, (gapCapacity(N.conflicting(a.e, S.inflow)) * Math.min(2, a.lanes)) / a.lanes) : sat;
       // sem semáforo e com espera longa, a saída já estava no limite (falta de brecha ou fila adiante): por faixa, não passa mais do que passou
-      const every = sig ? 0 : 1 / Math.max(0.02, S.wait[a.e] > 40 ? Math.min(gap, S.inflow[a.e] / 3600 / Math.max(1, S.lanes[a.e])) : gap), T = 1 / sat - 0.85;
+      const use = (n: number) => (give ? Math.min(2, n) : n), limit = ((S.inflow[a.e] / 3600) * use(a.lanes)) / use(Math.max(1, S.lanes[a.e])) / a.lanes; // na brecha, a terceira faixa não ajuda
+      const every = sig ? 0 : 1 / Math.max(0.02, S.wait[a.e] > 40 ? Math.min(gap, limit) : gap), T = 1 / sat - 0.85;
       while (a.rate > 0 && a.next <= t) { a.outside++; a.next += -Math.log(1 - this.rng.next() * 0.98) / a.rate; }
       a.outside = Math.min(a.most, a.outside);
       for (let i = 0; i < a.lanes && a.outside >= 1; i++) { // entra na faixa com menos gente

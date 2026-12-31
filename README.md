@@ -29,6 +29,7 @@ Teclas: 1 a 7 escolhem a ferramenta, Espaço pausa, Esc fecha o painel. Query `?
 | Contorno | Overture Maps 2026-12-16 (OSM + Google + Microsoft) | 229.221 prédios (o OSM sozinho tinha 8.230); 99,6% dos endereços do CNEFE têm um prédio a até 25 m |
 | Altura | Google Open Buildings 2.5D (2023) | 96% medida por satélite, 0,2% OSM, 3,8% estimada ou suposta |
 | Lotes | Prefeitura de Maringá (SIGMARINGÁ) | divisas oficiais, só o desenho; **o serviço não informa licença** |
+| Zoneamento | Prefeitura de Maringá (SIGMARINGÁ, camada "Zuos") | 975 polígonos oficiais em 8 grupos; é a **regra** de uso do solo, não o que existe em cada lote; eixos de comércio ficaram de fora; **o serviço não informa licença** (para retirar, apague `public/data/zonas.json`) |
 | Uso | OSM + CNEFE | conhecido em 34% dos prédios |
 | Telhado, cor, janelas, árvores | gerados por regra | **ilustrativos**, não são dado |
 
@@ -64,6 +65,10 @@ Perímetro urbano do município (772 setores urbanos, bbox −52.075,−23.53,�
 - Intervenções, todas com preço, teto e desfazer por 10 s: **fechar rua** (raio 1,5 km, mesmo nome), velocidade e faixas de trecho, **faixa de ônibus**, **intervalo e retirada de linhas**, **instalar, retirar e ajustar semáforos** (espera do cruzamento antes→depois), **nova linha de ônibus**, **nova escola/saúde/segurança** (cobertura antes→depois).
 - Economia: demanda RCI, atratividade por bairro, crescimento populacional, orçamento diário.
 - Mandato: chamados com lugar, meta e prazo; placar antes × depois de cada obra e de quem perdeu; balanço e cartão do resultado.
+- **Replay** (botão no relógio): repassa um período gravado, na cidade toda ou num cruzamento, com escolha de dia e de horário. O trânsito é gravado das 5h às 22h, um retrato a cada 15 min, nos últimos 4 dias; não entra no jogo salvo.
+- **Bairros** (camada): contorno de cada um; toque para ver moradores, escolas, saúde e segurança. 39 pontos conhecidos da cidade têm nome no mapa.
+- **Decidir e voltar atrás:** cada mudança mostra antes e depois por via, e "Voltar como estava" desfaz tudo o que foi feito no lugar.
+- **Mapa limpo** ao afastar: zoneamento em cores, avenidas em destaque e só os prédios altos de pé (dá para desligar no Menu).
 - Salvar/carregar.
 - Cidade em 3D com prédios reais, sombras (computador), dia/noite pelo relógio da simulação e trânsito em movimento.
 
@@ -75,12 +80,14 @@ Escala 8, fechando a via mais carregada (Av. Dezenove de Dezembro, trechos num r
 
 ## Qualidade dos dados — resumo (completo em docs/QUALIDADE-DADOS.md)
 - **Prédios OSM: péssimo.** Só 8.230 footprints no perímetro urbano (502 ha) para ~121 mil lotes residenciais distintos / 178 mil domicílios no CNEFE: **0,4% dos lotes caem dentro de um footprint (2,1% dos domicílios)**; 79% dos setores urbanos <10% de cobertura; 332 setores sem nenhum prédio. `building:levels` em 5,3%, `height` em 4,5%, tipo específico em 46%. **Decisão:** população e empregos vêm do **CNEFE** (pontos de endereço), e a camada visual usa Overture + Google 2.5D.
-- **Vias OSM: boa conectividade, atributos fracos.** 12.221 ways / 27.188 links / 3.037 km; 99,8% na maior componente fortemente conexa; `lanes` em 20,1%, `maxspeed` em 24%, `oneway` explícito em 36,3% (+174 implícitos), `name` 87,5%, `surface` 35,5%. Faltantes = defaults por classe (estimativas). 574 semáforos mapeados.
+- **Vias OSM: boa conectividade, atributos fracos.** 12.221 ways / 27.188 links / 3.037 km; 99,8% na maior componente fortemente conexa; `lanes` em 20,1%, `maxspeed` em 24%, `oneway` explícito em 36,3% (+174 implícitos), `name` 87,5%, `surface` 35,5%. **Faixas:** nas vias principais, 54% dos km têm o número no OSM, 19% copiam outro trecho registrado da mesma via e 28% usam o mais comum do mesmo tipo de via; nas ruas locais, 93% são estimativa. O painel da rua diz de onde veio. Velocidades que faltam = padrão da classe. 574 semáforos mapeados.
 - **IBGE:** setores somam exatamente 409.657; domicílios IBGE × CNEFE por setor r = 0,983.
 - **Ônibus:** 244 relações route=bus (88 linhas distintas, ~32 paradas); sem horários no OSM.
 - **Serviços OSM:** 153 escolas + 84 creches/CMEI + 14 ensino superior, 106 unidades de saúde, 21 segurança.
 
 ## Limitações conhecidas
+- "Melhorou ou piorou" é uma previsão com os carros da última manhã gravada: não vê a fila que chega de outro cruzamento nem motoristas mudando de caminho. O resultado que vale é o da manhã seguinte.
+- Os bairros são os loteamentos da prefeitura (373 nomes): um bairro grande pode aparecer dividido.
 - Trânsito mesoscópico: tempos de semáforo estimados, sem conflito de conversão à esquerda nem conversões proibidas, sem estacionamento, sem bicicleta/moto/táxi; carona implícita para quem não tem opção.
 - Demografia por faixas etárias premissa (não por setor); empregos por heurística (CNEFE por tipo, não por porte real); empregos sem lotação rígida.
 - Alunos/empregos sem custo de deslocamento intermunicipal (Sarandi/Paiçandu ficam fora; Maringá é polo regional ⇒ tráfego real é subestimado).
@@ -90,6 +97,7 @@ Escala 8, fechando a via mais carregada (Av. Dezenove de Dezembro, trechos num r
 - Terreno plano no 3D (sem relevo); prédio é um volume único, sem recuos; pátios internos são ignorados.
 - Preços, metas e aprovação são regras de jogo, sem relação com o orçamento ou a política reais. Vagas por escola são estimadas.
 - Acidentes não são simulados.
+- No replay, os carros de cada rua são espaçados por igual a partir da quantidade e da velocidade gravadas (não são os mesmos carros); só o cruzamento aberto é simulado de novo, com o semáforo de agora. Antes da primeira manhã gravada, vale uma manhã típica medida antes do jogo, só nos cruzamentos de chamado.
 - Sem WebGL 2 o jogo não abre: não há mais mapa 2D de reserva.
 - Não testado em celular real.
 

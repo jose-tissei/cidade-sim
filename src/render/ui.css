@@ -12,8 +12,9 @@
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;height:100%;overflow:hidden;background:var(--noite);color:var(--concreto);font:15px/1.4 Atkinson,system-ui,sans-serif}
 button,select{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
-html{touch-action:pan-x pan-y}
-button{touch-action:manipulation}#pins button{touch-action:none}
+/* só os painéis rolam. No resto, se o navegador tenta rolar (arrasto no relógio, por exemplo), a rolagem seguinte de um painel deixa o Chrome sem responder a toques */
+html,button{touch-action:none}
+#corpo,#corpo *,#tela,#tela *,#ferr,#ferr *{touch-action:pan-x pan-y}
 body{position:fixed;inset:0;overflow:clip}
 :focus-visible{outline:3px solid #fff;outline-offset:2px;box-shadow:0 0 0 7px var(--noite)}
 .t{font-family:Anybody,sans-serif;font-style:italic;font-weight:900;line-height:1}
@@ -147,7 +148,7 @@ body.painel #vista{right:432px}
 .bt:active::before{background:var(--ipe)}
 .bt:active{color:var(--tinta)}
 .bt.sec{color:var(--tinta)}
-.bt.sec::before{background:#dccfe7}
+.bt.sec::before{background:#fff;box-shadow:inset 0 0 0 2px var(--roxo)}
 .bt.sec:hover::before{background:var(--lilas)}
 .bt.perigo{color:var(--terra)}
 .bt.perigo::before{background:#f3dcd8}
@@ -404,6 +405,7 @@ button.lin:hover{background:#e8dff0}
 .bt.lb::before{background:var(--lb)}
 .bt.guia:not(:disabled)::before{box-shadow:0 0 0 4px var(--ipe);animation:chama 600ms ease-in-out 2}
 @keyframes chama{50%{box-shadow:0 0 0 10px rgba(255,199,44,.45)}}
+.mais+.mais{margin-left:22px}
 .mais{min-height:44px;margin-top:10px;font-weight:700;text-decoration:underline;color:var(--roxo)}
 button.apr{width:100%;text-align:left;color:var(--tinta)}button.apr:hover{background:#e8dff0}
 .cham .txt b{display:block;color:var(--tinta);font-size:16px;margin-top:2px}
@@ -501,7 +503,7 @@ body.obra #nomes{opacity:0}
 #pins .preco.on{z-index:1}#pins .preco.on::before{background:#fff}
 .lote{display:grid;grid-template-columns:26px minmax(0,1fr) auto;gap:2px 8px;align-items:center;width:100%;text-align:left;padding:10px 12px;margin-bottom:6px;color:var(--tinta);line-height:1.25}
 .lote::before{background:#fff;transform:none;box-shadow:inset 5px 0 0 var(--ipe)}
-.lote:hover::before{background:var(--lilas)}
+@media(hover:hover){.lote:hover::before{background:var(--lilas)}}
 .lote[aria-pressed=true]::before{background:#fff4d2;box-shadow:inset 0 0 0 3px var(--ipe)}
 .lote i{font:800 14px/22px Atkinson;width:22px;text-align:center;background:var(--noite);color:#fff}
 .lote .t{font-size:18px;font-stretch:84%;font-weight:800}
@@ -512,3 +514,64 @@ body.obra #nomes{opacity:0}
 #dica b{display:block;color:var(--ipe)}
 body.obra #dica{display:none!important}
 @media (max-width:900px){.lote{padding:8px 10px;margin-bottom:5px}.lote .t{font-size:16px}.lote small{font-size:13px}#pins .preco{padding:0 10px 0 5px;gap:6px;font-size:14px}}
+
+/* ---------- replay: o mesmo relógio, em outra cor, com o período embaixo ---------- */
+#hrel{display:flex;align-items:flex-start}
+#brep{height:44px;margin-left:5px;padding:0 15px 0 12px;display:flex;align-items:center;gap:7px;font-size:15px}
+#brep::before{background:var(--roxo)}#brep:hover::before{background:#6d25a8}
+body.replay #relogio::before{background:var(--ipe)}body.replay #relogio,body.replay #relogio div,body.replay #relogio strong{color:var(--tinta)}
+body.replay #brep::before{background:var(--terra)}body.replay #brep svg{display:none}
+#replay{display:none;position:absolute;left:16px;top:84px;width:430px;z-index:5;padding:8px 20px 7px 18px}
+#replay::before{transform:none;clip-path:polygon(10px 0,100% 0,calc(100% - 10px) 100%,0 100%)}
+body.replay #replay{display:block}body.replay #pico{display:none}
+#replay .l{display:flex;align-items:center;gap:8px}#replay .l+.l{margin-top:6px}
+#replay select{height:36px;padding:0 6px;background:var(--roxo);font-weight:700;font-size:14px;min-width:0}#replay select:first-child{flex:1;text-overflow:ellipsis}#replay option,#replay optgroup{background:#fff;color:var(--tinta)}
+#replay label{display:flex;align-items:center;gap:5px;font-size:13px;color:var(--lilas)}
+#replay .rb{width:40px;height:40px;flex:none;display:grid;place-items:center;background:var(--ipe);color:var(--tinta);font-weight:700;font-size:14px}#replay .rb.v{background:var(--roxo);color:#fff;width:48px}
+#rtrilho{position:relative;margin:0 6px;flex:1;height:40px;background:#3a2350;touch-action:none;cursor:ew-resize}#rtrilho svg{width:100%;height:100%;pointer-events:none}
+#ragora{position:absolute;top:-3px;bottom:-3px;width:4px;margin-left:-2px;background:#fff;box-shadow:0 0 0 2px var(--noite);pointer-events:none}
+#replay small{display:block;margin-top:5px;font-size:12.5px;line-height:1.25;color:var(--lilas)}
+body.tut:not(.tut-aula) #brep,body.tut:not(.tut-aula) #replay,body.obra #replay,body.passando #brep{display:none!important}
+body.aula-1 #replay,body.sem-replay:not(.tut-aula) #brep,body.sem-replay:not(.tut-aula) #replay{display:none!important}
+@media (min-width:901px){body.replay #ferr{top:226px}}
+/* mapa limpo, de longe: a legenda das zonas */
+#zonas{display:none;position:absolute;left:20px;bottom:calc(var(--rodape) + 66px);z-index:4;padding:7px 18px;font-size:13px;gap:4px 14px;flex-wrap:wrap;align-items:center;max-width:min(760px,calc(100% - 470px))}
+#zonas::before{transform:none}#zonas b{color:var(--lilas)}#zonas span{display:flex;align-items:center;gap:5px;white-space:nowrap}#zonas i{width:16px;height:11px}
+body.limpo #zonas{display:flex}body.tut #zonas,body.obra #zonas{display:none!important}
+@media (max-width:900px){
+  #brep{height:40px;padding:0 11px 0 9px;font-size:14px}#brep svg{width:17px}
+  body.replay #vel{display:none}
+  #replay{left:8px;right:8px;width:auto;top:calc(50px + env(safe-area-inset-top));padding:6px 14px 5px 12px}
+  #replay select{height:32px;font-size:13px;padding:0 3px}#replay .l+.l{margin-top:4px}#replay .rb,#rtrilho{height:36px}#replay small{font-size:11.5px;margin-top:3px}
+  body.replay #vista,body.replay.painel #vista{top:calc(158px + env(safe-area-inset-top))}
+  #zonas{left:8px;right:8px;max-width:none;bottom:calc(var(--rodape) + 52px);padding:5px 10px;font-size:11.5px;gap:2px 9px}#zonas i{width:11px;height:9px}#zonas b{flex:1 1 100%}
+  body.painel #zonas,body.leque #zonas,body.camadas #zonas{display:none}
+}
+@media (max-width:900px) and (max-height:500px){#replay{right:calc(min(400px,50%) + 8px)}body.replay #vista{display:none}}
+@media (min-width:901px){body.replay #aviso{left:24px;right:auto;top:auto;bottom:calc(var(--rodape) + 76px);width:min(520px,calc(100% - 470px));margin:0}}
+@media (max-width:900px){
+  body:not(.replay) #brep .t{display:none}body:not(.replay) #brep{width:46px;padding:0;justify-content:center}
+  body.replay #dir>[data-act="aba:contas"]{display:none}
+  body.replay.foco #replay small{display:none}
+  body.replay #aviso{top:calc(150px + env(safe-area-inset-top))}
+}
+
+/* ---------- melhorou ou piorou, dicas, vagas ---------- */
+.efeito{padding:12px 14px;margin:0 0 4px;background:#fff;border-left:6px solid var(--tinta2)}
+.efeito.bom{border-color:var(--verde)}.efeito.ruim{border-color:var(--terra)}
+.efeito>.t{display:inline-block;font-size:27px;font-stretch:88%}.efeito.bom>.t,.efeito .bom{color:var(--verde)}.efeito.ruim>.t,.efeito .ruim{color:var(--terra)}
+#corpo .efeito p{margin:5px 0 0}#corpo .efeito .fr{clear:both;font-size:16px;color:var(--tinta)}#corpo .efeito .fr b{font-size:20px}
+.efeito table{width:100%;border-collapse:collapse;margin-top:8px;font-variant-numeric:tabular-nums}.efeito td{padding:5px 0 5px 8px;border-top:1px solid var(--linha);font-weight:700;text-align:right;white-space:nowrap}.efeito td:first-child{text-align:left;padding-left:0;font-weight:400;white-space:normal;width:60%}
+#corpo .efeito .alvo{float:right;margin-top:9px;font-weight:700;color:var(--tinta)}#corpo .efeito .alvo.sim{color:var(--verde)}
+.efeito{scroll-margin-top:22px}.bts.dois+.efeito,.seg:empty+.efeito{margin-top:8px}.efeito+.bts{margin-top:4px}.bt.larga{width:100%}
+.dicas{margin:12px 0 0;padding:0 0 0 22px;font-weight:700}.dicas li{margin:4px 0}
+.vagas{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:8px 0 12px;text-align:center;font-size:13px;color:var(--tinta2)}.vagas .t{display:block;font-size:27px;font-stretch:85%;color:var(--tinta)}.vagas .falta,.vagas .falta .t{color:var(--terra);font-weight:700}
+#pins .placa.cheia{background:var(--terra);border-color:#fff;padding:0 12px}#pins .placa.cheia em{color:#fff}
+#pe .bt+.bt{margin-top:6px}
+#tut .bts.dois{margin-top:12px}
+body.tut-aula.tut-painel #painel{visibility:visible}
+@media (max-width:900px){
+  .efeito{padding:7px 10px;border-left-width:4px}.efeito>.t{font-size:21px}#corpo .efeito p{margin-top:2px;font-size:13px}#corpo .efeito .alvo{margin-top:6px}#corpo .seg:empty{display:none}#corpo .efeito .fr{font-size:14.5px}#corpo .efeito .fr b{font-size:17px}.efeito table{margin-top:4px}.efeito td{padding:3px 0 3px 6px;font-size:14px}
+  .vagas .t{font-size:22px}.dicas{margin-top:6px;font-size:14px}
+  #pe{display:flex;gap:4px}#pe .bt{flex:1 1 0;padding:0 6px;font-size:14px;white-space:normal;line-height:1.15}#pe .bt+.bt{margin-top:0}
+}

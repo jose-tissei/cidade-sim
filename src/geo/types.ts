@@ -19,6 +19,8 @@ export interface RoadsData {
   a: number[]; b: number[]; len: number[];
   /** faixas POR SENTIDO */
   lanes: number[];
+  /** de onde veio: 0 = registrado no OSM, 1 = registrado em outro trecho da mesma via, 2 = o mais comum em vias do mesmo tipo */
+  laneSrc?: number[];
   /** km/h livre-fluxo */
   speed: number[];
   cls: number[];
@@ -71,7 +73,19 @@ export interface BusData {
   stops: [number, number][];
 }
 
+/** grupos do zoneamento oficial, na ordem de pipeline/predios/5_zoneamento.py; o que é rural não vem no arquivo */
+export const ZONES = ['Residencial 1 e 2', 'Residencial 3 a 6', 'Interesse social', 'Centro', 'Comércio e serviços', 'Indústria', 'Áreas especiais', 'Parques e fundos de vale'] as const;
+/** cada polígono tem `rings[i]` contornos em sequência em off/ring: o de fora e os buracos */
+export interface ZoningData { date: string; cls: number[]; rings: number[]; off: number[]; ring: number[] }
+
+/** Bairros oficiais e pontos conhecidos da cidade (pipeline/predios/6_bairros.py). O contorno `i` é do bairro `of[i]`; um bairro pode ter vários. */
+export interface PlacesData {
+  date: string; name: string[]; cx: number[]; cy: number[]; km2: number[]; of: number[]; off: number[]; ring: number[];
+  /** `rank`: 1 = aparece com a cidade toda na tela, 3 = só de perto */
+  marks: { name: string[]; x: number[]; y: number[]; rank: number[] };
+}
+
 export interface BakedCity {
   meta: CityMeta; roads: RoadsData; sectors: SectorsData; lots: LotsData;
-  landuse: LanduseData; facilities: FacilitiesData; bus: BusData;
+  landuse: LanduseData; facilities: FacilitiesData; bus: BusData; /** zoneamento da prefeitura; null = arquivo retirado */ zones: ZoningData | null; /** bairros e pontos conhecidos; null = arquivo retirado */ places: PlacesData | null;
 }

@@ -15,6 +15,8 @@ export class RoadGraph {
   readonly busLane: Uint8Array;
   /** muda quando faixas de ônibus são pintadas ou apagadas (o desenho se refaz) */
   busLaneVersion = 0;
+  /** muda quando alguma via ganha ou perde faixa */
+  lanesVersion = 0;
   readonly outStart: Int32Array; readonly outEdges: Int32Array;
   /** links → arestas (fwd, bwd/-1) */
   readonly linkFwd: Int32Array; readonly linkBwd: Int32Array;
@@ -95,10 +97,10 @@ export class RoadGraph {
   }
 
   /** aresta mais próxima de (x,y) dentro de maxDist, testando polilinhas dos links (busca linear em grade de nós). */
-  nearestLink(x: number, y: number, maxDist: number): number {
+  nearestLink(x: number, y: number, maxDist: number, /** só entre estes trechos */ among?: Iterable<number>): number {
     let best = -1, bd = maxDist * maxDist;
-    const cand = new Set<number>();
-    for (const n of this.nodeGrid.within(x, y, maxDist + 400)) {
+    const cand = new Set<number>(among);
+    if (!among) for (const n of this.nodeGrid.within(x, y, maxDist + 400)) {
       for (let k = this.outStart[n]; k < this.outStart[n + 1]; k++) cand.add(this.eLink[this.outEdges[k]]);
       // arestas que chegam ao nó também (mão única inversa) são cobertas via links vizinhos
     }
@@ -129,6 +131,7 @@ export class RoadGraph {
     for (const e of [this.linkFwd[link], this.linkBwd[link]]) if (e >= 0) this.eVf[e] = (kmh / 3.6) * 0.85;
   }
   setLinkLanes(link: number, lanes: number) {
+    this.lanesVersion++;
     for (const e of [this.linkFwd[link], this.linkBwd[link]]) if (e >= 0) this.eLanes[e] = lanes;
   }
 }

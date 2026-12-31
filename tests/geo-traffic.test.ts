@@ -64,3 +64,12 @@ describe('trafego/router + congestionamento', () => {
     expect(tr.queued.some((q) => q > 0)).toBe(true);
   });
 });
+
+describe('faixas que o OSM não informa', () => {
+  it('usa o que está registrado; senão, outro trecho da mesma via; senão, o mais comum do tipo de via', () => {
+    const at = (id: number, y: number, tags: Record<string, string>): OsmWay => ({ id, tags: { highway: 'secondary', ...tags }, geometry: [P(0, y), P(1500, y)] }), side = (id: number, x: number): OsmWay => ({ id, tags: { highway: 'residential', name: `Rua ${id}`, lanes: '2' }, geometry: [0, 200, 400, 600].map((y) => P(x, y)) });
+    const { roads: r } = buildRoadGraph([at(1, 0, { name: 'Av. A', lanes: '4' }), at(2, 200, { name: 'Av. A' }), at(3, 400, { name: 'Av. B', lanes: '2' }), at(4, 600, { name: 'Av. C' }), side(5, 0), side(6, 1500)], proj);
+    const get = (n: string) => r.a.map((_, i) => i).filter((i) => r.names[r.nameIdx[i]] === n).map((i) => `${r.lanes[i]} de ${r.laneSrc![i]}`).sort();
+    expect(get('Av. A')).toEqual(['2 de 0', '2 de 1']); expect(get('Av. B')).toEqual(['1 de 0']); expect(get('Av. C')[0]).toMatch(/de 2$/);
+  });
+});

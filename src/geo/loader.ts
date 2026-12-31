@@ -4,8 +4,8 @@ const FILES = ['meta', 'roads', 'sectors', 'lots', 'landuse', 'facilities', 'bus
 
 /** Carrega os JSON assados. `base` = URL (browser) ou diretório (node). */
 export async function loadCity(read: (name: string) => Promise<unknown>): Promise<BakedCity> {
-  const parts = await Promise.all(FILES.map((f) => read(f)));
-  const o: any = {};
+  const [zones, places, ...parts] = await Promise.all([read('zonas').catch(() => null), read('bairros').catch(() => null), ...FILES.map((f) => read(f))]);
+  const o: any = { zones, places };
   FILES.forEach((f, i) => (o[f] = parts[i]));
   return o as BakedCity;
 }

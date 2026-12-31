@@ -19,4 +19,8 @@ O mapa em si está em `render3d`. A interface diz o que destacar por `RenderStat
 Teclas: 1 a 7 ferramentas, Espaço pausa, Esc fecha. Parâmetros de URL: `?cenario=livre`, `?scale=10`.
 Depuração: `window.__sim` (engine+world) e `window.__ui`.
 
-**Prévia do cruzamento.** Com o jogo parado e um cruzamento aberto, o mapa mostra o pior momento do último pico com o controle de agora (`trafego/previa.ts`), 6× mais depressa; “fila de N” é a maior fila do último ciclo. Com o tempo andando, voltam os carros da cidade.
+**Replay (`replay.ts`).** Repassa um período gravado, em laço, no mesmo relógio e com os mesmos botões de velocidade. Pelo botão do relógio, a cidade toda: cores e quantidades gravadas. Com o jogo parado e um cruzamento aberto, entra sozinho no pior trecho e simula o cruzamento de novo (`trafego/previa.ts`) com o controle de agora; “fila de N” é a maior fila do último ciclo. Quando o tempo do jogo anda, o replay sai. O resultado oficial continua sendo medido às 9h.
+
+**Mapa limpo.** Abaixo de ~0,3 px/m, `Renderer3D.clean` liga o zoneamento (`render3d/zones.ts`), afunda os prédios baixos e troca a cor das vias livres; a legenda é `#zonas`.
+
+**`news.ts`**: resultados de pedidos e obras que chegam juntos viram um aviso só, que cresce no lugar em vez de formar fila. Quem está passando o tempo recebe tudo na chegada.

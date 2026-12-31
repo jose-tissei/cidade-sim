@@ -253,8 +253,8 @@ export class RoadMesh {
   }
 
   /** recolore só os trechos cujo nível mudou e as vias que encostam neles */
-  update(showTraffic: boolean) {
-    const g = this.w.graph, d = g.data, C = this.w.traffic.congestion, touched = new Set<number>(), nodes: number[] = [];
+  update(showTraffic: boolean, C: Float32Array) {
+    const g = this.w.graph, d = g.data, touched = new Set<number>(), nodes: number[] = [];
     for (let l = 0; l < g.nL; l++) {
       const f = g.linkFwd[l], r = g.linkBwd[l], c = Math.max(C[f], r >= 0 ? C[r] : 0);
       const v = g.closed[f] ? 6 : !showTraffic || c < 0.12 ? 0 : c < 0.25 ? 1 : c < 0.4 ? 2 : c < 0.6 ? 3 : c < 0.8 ? 4 : 5;

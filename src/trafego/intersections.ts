@@ -2,10 +2,10 @@ import type { RoadGraph } from '../geo/road-graph.ts';
 
 /** ciclo comum (s): necessário para coordenar cruzamentos vizinhos ("onda verde") */
 export const CYCLE_S = 90;
-const YELLOW = 3, ALL_RED = 2, LOST = YELLOW + ALL_RED, MIN_GREEN = 15;
+export const YELLOW = 3, ALL_RED = 2, LOST = YELLOW + ALL_RED, MIN_GREEN = 15;
 /** cruzamento com uma só aproximação viária (travessia de pedestres): fração do ciclo aberta aos carros */
 const PED_GREEN = 0.7;
-const CLUSTER_M = 45;
+export const CLUSTER_M = 45;
 
 /**
  * Controle dos cruzamentos.
@@ -65,7 +65,7 @@ export class Intersections {
     this.nPh = new Uint8Array(nS); this.offset = new Float32Array(nS); this.g0 = new Float32Array(nS); this.manual = new Uint8Array(nS);
     for (let s = 0; s < nS; s++) {
       const A = this.approaches[s]; if (!A.length) { this.nPh[s] = 1; continue; }
-      const main = A.reduce((m, e) => (g.eCls[e] < g.eCls[m] || (g.eCls[e] === g.eCls[m] && g.eLanes[e] > g.eLanes[m]) ? e : m), A[0]);
+      const main = A.reduce((m, e) => (g.eCls[e] < g.eCls[m] || (g.eCls[e] === g.eCls[m] && (g.baseLanes[e] - g.baseLanes[m] || m - e) > 0) ? e : m), A[0]); // pelas faixas de origem: a via principal não muda quando o jogador alarga a outra
       let two = 0;
       for (const e of A) { const cross = Math.abs(Math.sin(head[e] - head[main])) > Math.SQRT1_2; this.phase[e] = cross ? 1 : 0; if (cross) two = 1; }
       this.nPh[s] = 1 + two;

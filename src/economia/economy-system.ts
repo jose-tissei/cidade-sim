@@ -162,6 +162,7 @@ export class EconomySystem implements System<World> {
   /** preço do terreno (R$/m²): cai com a distância do centro */
   landPrice(x: number, y: number) { return FISCAL.landMin + FISCAL.landTop * Math.exp(-Math.hypot(x - CENTER[0], y - CENTER[1]) / FISCAL.landFallM); }
   /** terreno de tamanho padrão, sem nada em cima */
-  lotCost(type: number, x: number, y: number) { const [w, d] = FISCAL.facilityLot[type]; return Math.round((w * d * this.landPrice(x, y)) / 1000) * 1000; }
+  /** em R$ 0,1 milhão, como aparece na tela: terreno mais obra dá a soma mostrada */
+  lotCost(type: number, x: number, y: number) { const [w, d] = FISCAL.facilityLot[type]; return Math.round((w * d * this.landPrice(x, y)) / 1e5) * 1e5; }
   spend(amount: number) { this.budget.balance -= amount; this.budget.oneOff += amount; }
 }

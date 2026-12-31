@@ -51,6 +51,16 @@ export class AgentSystem implements System<World> {
     this.schoolFilled = new Float64Array(this.w.city.facilities.x.length + 4096); const { places } = this.w.pop;
     for (let a = 0; a < this.n; a++) if (this.alive[a] && this.school[a] >= 0) { const f = places.facility[this.school[a]]; if (f >= 0) this.schoolFilled[f] += this.scale; }
   }
+  /** quem mudaria para uma escola nova em (x, y), pela mesma regra de `transferStudents`, sem mudar ninguém: alunos que saem da escola `from`, de todas, e as casas deles */
+  wouldMove(x: number, y: number, cap: number, from: number): { mine: number; all: number; walk: number; homes: number[] } {
+    const { places } = this.w.pop, left = new Map<number, number>(), cand: [number, number][] = [], homes: number[] = []; let mine = 0, all = 0, walk = 0;
+    for (let a = 0; a < this.n; a++) { if (!this.alive[a] || this.school[a] < 0 || (this.role[a] !== ROLE.student && this.role[a] !== ROLE.kinder)) continue; const g = places.facility[this.school[a]]; if (g < 0 || !this.schoolExcess(g)) continue; const d = Math.hypot(places.x[this.home[a]] - x, places.y[this.home[a]] - y); if (d < TRANSFER_M) cand.push([d, a]); }
+    cand.sort((p, q) => p[0] - q[0]);
+    for (const [d, a] of cand) { if (all + this.scale > cap) break; const g = places.facility[this.school[a]], e = left.get(g) ?? this.schoolExcess(g); if (e <= 0) continue; left.set(g, e - this.scale); all += this.scale; if (g === from) { mine += this.scale; walk += d * this.scale; homes.push(places.x[this.home[a]], places.y[this.home[a]]); } }
+    return { mine, all, walk: mine ? walk / mine : 0, homes };
+  }
+  /** casas dos alunos de uma escola: x, y alternados */
+  homesOf(f: number): number[] { const { places } = this.w.pop, P: number[] = []; for (let a = 0; a < this.n; a++) if (this.alive[a] && this.school[a] >= 0 && places.facility[this.school[a]] === f) P.push(places.x[this.home[a]], places.y[this.home[a]]); return P; }
   /** virada do dia: escola construída pelo jogador recebe, até a lotação, os alunos mais próximos de escolas acima das vagas */
   private transferStudents() {
     const F = this.w.city.facilities, { places } = this.w.pop, fp = this.w.pop.facilityPlace;

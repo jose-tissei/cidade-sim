@@ -1,7 +1,8 @@
 // Mede o pico da manhã sem intervenção e descobre em quais cruzamentos uma obra ao alcance do jogador corta a espera em 25% ou mais.
 // Gera src/mandato/base.json (referência do jogo). Demora alguns minutos; usa vários núcleos. Uso: npx tsx scripts/medir-chamados.ts
+// PAR=n limita os processos. GUARDA=arquivo grava cada rodada e continua dali se for interrompido (apague o arquivo se mudar o mapa ou as regras).
 import { fork } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { cpus } from 'node:os';
 import { loadCityFs } from './node-city.ts';
 import { createSimulation } from '../src/sim/create.ts';
@@ -31,13 +32,14 @@ async function work(j: Job) {
 }
 if (process.send) process.on('message', async (j: Job) => { process.send!(await work(j)); process.exit(0); });
 else {
+  const file = process.env.GUARDA, saved = new Map<string, any>(); if (file && existsSync(file)) for (const l of readFileSync(file, 'utf8').split('\n')) try { const [k, v] = JSON.parse(l); saved.set(k, v); } catch { /* linha cortada na interrupção */ }
   /** cada rodada é um processo; se cair (falta de memória), repete */
-  const run = (jobs: Job[], par = Math.min(7, cpus().length)) => new Promise<any[]>((ok) => {
-    const out: any[] = [], todo = jobs.map((_, i) => i); let left = jobs.length;
+  const run = (jobs: Job[], par = +(process.env.PAR ?? Math.min(7, cpus().length))) => new Promise<any[]>((ok) => {
+    const out: any[] = [], todo = jobs.map((_, i) => i).filter((i) => { const v = saved.get(JSON.stringify(jobs[i])); if (v) out[i] = v; return !v; }); let left = todo.length; if (!left) return ok(out);
     const next = () => {
       const k = todo.shift(); if (k === undefined) return;
       const c = fork(process.argv[1], [], { execArgv: process.execArgv }); let done = false; c.on('error', () => {});
-      c.on('message', (m) => { done = true; out[k] = m; if (--left % 25 === 0) console.log('faltam', left); if (!left) ok(out); });
+      c.on('message', (m) => { done = true; out[k] = m; if (file) appendFileSync(file, `\n${JSON.stringify([JSON.stringify(jobs[k]), m])}`); if (--left % 25 === 0) console.log('faltam', left); if (!left) ok(out); });
       c.on('exit', () => { if (!done) { todo.push(k); setTimeout(next, 5000); } else next(); }); c.send(jobs[k], () => {});
     };
     for (let p = 0; p < par; p++) next();

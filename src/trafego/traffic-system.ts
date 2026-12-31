@@ -8,7 +8,7 @@ export const VK = { CAR: 0, BUS: 1 } as const;
 /** equivalentes de veículo (PCE) de um ônibus */
 export const BUS_PCE = 2.5;
 const EDGE_UPDATE_S = 30; // atualização de velocidades e capacidades
-const RETIME_S = 300;     // reajuste dos tempos de semáforo
+export const RETIME_S = 300;     // reajuste dos tempos de semáforo
 const TAU_S = 300;        // constante de tempo da média móvel do fluxo
 /** espaço (m) que um carro parado ocupa na faixa */
 export const JAM_M = 7.5;

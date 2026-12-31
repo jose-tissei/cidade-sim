@@ -89,7 +89,7 @@ describe.skipIf(!has)('regras honestas', { timeout: 60_000 }, async () => {
   });
   it('partida guiada: lição vencida não tira pontos, a segunda etapa vem inteira e a eleição pode ser antecipada', () => {
     const s = mk('mandato'), M = s.w.mandate; for (let d = 0; d < 7; d++) midnight(s); expect(M.s.calls.some((c) => c.status === 'vencido')).toBe(true); expect(M.s.approval).toBe(M.rules.start!);
-    for (let d = 0; d < 6 && !M.s.stage2; d++) { for (const c of M.open) c.status = 'resolvido'; M.s.ride.day = 500; midnight(s); } expect(M.s.stage2).toBe(true); const last = M.open.filter((c) => !c.lesson); expect(last.length).toBe(3); expect(M.loss(last[0])).toBe(RULES.vote); expect(M.guided).toBe(true);
+    for (let d = 0; d < 6 && !M.s.stage2; d++) { for (const c of M.open) c.status = 'resolvido'; M.s.ride.day = 500; midnight(s); } expect(M.s.stage2).toBe(true); const last = M.open.filter((c) => !c.lesson); expect(last.length).toBe(3); expect(last.filter((c) => c.kind === 'transito' && c.fix!.startsWith('sinal') && s.w.traffic.nodes.at[c.nodes[0]] >= 0)).toEqual([]); /* retirar semáforo não foi ensinado */ expect(M.loss(last[0])).toBe(RULES.vote); expect(M.guided).toBe(true);
     M.vote(); expect(M.s.outcome).toBeNull(); for (const c of M.open) c.status = 'resolvido'; expect(M.canVote).toBe(true); M.vote(); expect(M.s.outcome).not.toBeNull();
   });
   it('todo chamado diz a rua, e as duas vias do cruzamento têm nome e trechos no mapa', () => {

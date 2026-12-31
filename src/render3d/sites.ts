@@ -91,7 +91,7 @@ export class SiteSearch {
       const cx = s.x - (s.nx * D) / 2, cy = s.y - (s.ny * D) / 2, R = Math.hypot(W, D) / 2, P: [number, number][] = []; for (let i = -2; i <= 2; i++) for (let j = 0; j <= 4; j++) { const a = (i / 4.2) * W, f = ((j + 0.15) / 4.3) * D; P.push([s.x - s.ny * a - s.nx * f, s.y + s.nx * a - s.ny * f]); }
       const close = (o: Shape) => !(o.box[0] > cx + R || o.box[2] < cx - R || o.box[1] > cy + R || o.box[3] < cy - R), T = lots.filter(close), own = new Set<Shape>(); let ok = 0; for (const p of P) { const t = T.find((o) => has(o, p[0], p[1])); if (t) { ok++; own.add(t); } } if (ok < P.length * 0.84) continue; // praça, canteiro ou área sem lote
       let cost = 0, gone = 0; for (const h of homes) if (close(h) && (h.ring.some((_, i) => !(i & 1) && inSite(s, h.ring[i], h.ring[i + 1])) || P.some((p) => has(h, p[0], p[1])))) { if (h.keep) { bad = true; break; } if (h.area > 12) gone++; cost += h.cost; } if (bad) continue;
-      const land = Math.round((W * D * w.econ.landPrice(cx, cy) * (d.cls[l] <= 4 ? FISCAL.landAvenue : 1) + cost) / 1e4) * 1e4, v = land / 1e4 + Math.hypot(cx - X, cy - Y) * 0.5; if (v < bs) { bs = v; best = { site: s, x: cx, y: cy, lots: own.size, gone, land, street: d.nameIdx[l] >= 0 ? g.name(l) : 'rua sem nome', gain: 0, served: NaN, tag: '' }; }
+      const land = Math.round((W * D * w.econ.landPrice(cx, cy) * (d.cls[l] <= 4 ? FISCAL.landAvenue : 1) + cost) / 1e5) * 1e5, v = land / 1e4 + Math.hypot(cx - X, cy - Y) * 0.5; if (v < bs) { bs = v; best = { site: s, x: cx, y: cy, lots: own.size, gone, land, street: d.nameIdx[l] >= 0 ? g.name(l) : 'rua sem nome', gain: 0, served: NaN, tag: '' }; }
     }
     return best && Object.assign(best, w.services.whatIf(this.type, best.x, best.y, this.zone));
   }
