@@ -7,10 +7,11 @@ import type { ColorMode } from '../render3d/buildings-mesh.ts';
 import { SERVICE_LABEL } from '../servicos/services-system.ts';
 import { JAM_M } from '../trafego/traffic-system.ts';
 import { CYCLE_S } from '../trafego/intersections.ts';
-import { effect, mean, near, spread, verdict } from '../trafego/previsao.ts';
+import { near, outlook, spread, verdict } from '../trafego/previsao.ts';
 import type { Replay } from './replay.ts';
 import type { Flow } from '../mandato/traffic-log.ts';
 import { upstream } from '../trafego/previa.ts';
+import { diaryOf } from '../mandato/diary.ts';
 import { inBairro } from './labels.ts';
 import { GEOM_SRC, HEIGHT_SRC, USES, ringArea, type BuildingCell, type BuildingStore } from '../predios/store.ts';
 import { FISCAL } from '../economia/params.ts';
@@ -24,7 +25,7 @@ export interface PanelView {
   readonly sim: Simulation; readonly iv: Interventions; readonly state: RenderState; readonly panel: Panel | null; readonly mobile: boolean;
   readonly building: { cell: BuildingCell; b: number } | null; readonly store: BuildingStore; readonly lots: BuildingStore; readonly lineId: number; readonly bcolor: ColorMode; readonly log: string[];
   /** painel de cruzamento: detalhes abertos; quantas dicas já pediu; chamado em foco */
-  readonly more: boolean; readonly tip: number; readonly callId: number;
+  readonly more: boolean; /** histórico inteiro aberto */ readonly allMoves: boolean; readonly tip: number; readonly callId: number;
   /** cruzamento que uma mudança neste trecho afeta */
   junction(link: number): number[];
   /** trechos que a obra de faixa muda junto com este */
@@ -52,6 +53,7 @@ export interface PanelView {
 /** [cabeçalho, corpo, pé] em HTML; o pé fica fora da área que rola; quem chama aplica com `patch`, sem recriar o que não mudou */
 type Body = [string, string, string?];
 
+const WEEK = ['seg', 'ter', 'qua', 'qui', 'sex', 'sáb', 'dom'];
 const ROAD_KIND = ['Via expressa', 'Rodovia', 'Avenida principal', 'Avenida', 'Via coletora', 'Rua', 'Rua residencial', 'Rua compartilhada'];
 const TABS: Record<string, [Panel, string][]> = { mandato: [['chamados', 'Chamados'], ['obras', 'Obras'], ['balanco', 'Balanço']], cidade: [['transito', 'Trânsito'], ['onibus', 'Ônibus'], ['contas', 'Contas'], ['servicos', 'Serviços'], ['demanda', 'Demanda']] };
 export const tabsOf = (p: Panel | null) => Object.keys(TABS).find((k) => TABS[k].some((t) => t[0] === p));
@@ -102,11 +104,25 @@ function outcome(v: PanelView, ns: number[], c?: Call): [string, -1 | 0 | 1, boo
   const w = v.sim.world, o = v.iv.origin(ns); if (!o || !v.iv.changed(o)) return null; const back = v.iv.refund(o), S = sidesOf(w, ns), goal = c?.goal ?? 0, P = o.probe; let s1 = (x: number) => secs(x, goal || x);
   const undo = (bad: boolean) => `<div class="bts">${btn('volta', `Voltar como estava${back ? ` (devolve ${money(back)})` : ''}`, `larga ${bad ? 'guia' : 'sec'}`)}</div>`, real = !!c?.seen.length && judged(v, ns);
   if (!real && !P) return [`<div class="efeito igual"><b class="t">Mudança feita</b><p>Aqui ainda não há uma manhã gravada para prever o efeito. Compare depois das 9h.</p></div>${undo(false)}`, 0, false];
-  const E = P ? effect(w, P) : [], all = P ? mean(P, E, P.e) : { was: c!.base, now: c!.now }, k = c && all.was > 0 ? c.base / all.was : 1, was = real ? c!.base : all.was * k, now = real ? c!.now : all.now * k, d = verdict({ was, now }), Z = real || !P ? null : spread(w, P), lo = now * (Z?.[0] ?? 1), hi = now * (Z?.[1] ?? 1), ok = !!c && hi <= goal, close = !!c && !real && !Z && d < 0 && near(now, goal); if (close && s1(now) === s1(goal)) s1 = (x) => `${num(x, 1)} s`; // 26,3 contra 26,0, e não "26 contra 26"
-  const R = P && !real ? S.map((z) => { const m = mean(P, E, z.edges); return { was: m.was * k, now: m.now * k }; }) : [], hurt = d < 0 ? R.findIndex((r) => verdict(r) > 0 && r.now - r.was > 5) : -1;
-  return [`<div class="efeito ${d < 0 ? 'bom' : d > 0 ? 'ruim' : 'igual'}"><b class="t">${d < 0 ? '▼ Melhorou' : d > 0 ? '▲ Piorou' : '= Quase igual'}</b>${c ? `<p class="alvo ${ok ? 'sim' : ''}">${!ok && Z && lo <= goal ? 'Pode chegar à meta' : ok ? (real ? 'Na meta' : 'Deve chegar à meta') : real ? 'Fora da meta' : close ? 'Perto: pode chegar à meta' : 'Ainda não chega à meta'}: ${s1(goal)}</p>` : ''}<p class="fr">Cada carro ${real ? 'esperou' : 'deve esperar'} ${Z ? `de <b>${s1(lo).replace(' s', '')} a ${s1(hi)}</b>` : `${real ? '' : 'cerca de '}<b>${s1(now)}</b>`}. Antes: ${s1(was)}.</p>
+  const O = P ? outlook(w, P, S.map((z) => z.edges), c?.base) : null, was = real ? c!.base : O!.all.was, now = real ? c!.now : O!.all.now, d = verdict({ was, now }), Z = real || !P ? null : spread(w, P), lo = now * (Z?.[0] ?? 1), hi = now * (Z?.[1] ?? 1), ok = !!c && hi <= goal, close = !!c && !real && !Z && d < 0 && near(now, goal); if (close && s1(now) === s1(goal)) s1 = (x) => `${num(x, 1)} s`; // 26,3 contra 26,0, e não "26 contra 26"
+  const n = diaryOf(w.mandate.s.diary, ns)?.entries.filter((e) => e.kind === 'mudou').length ?? 0, link = n > 1 ? ` <button class="elo" data-act="hist">Ver suas ${n} mudanças</button>` : '';
+  const R = O && !real ? O.sides : [], hurt = d < 0 ? R.findIndex((r) => verdict(r) > 0 && r.now - r.was > 5) : -1;
+  return [`<div class="efeito ${d < 0 ? 'bom' : d > 0 ? 'ruim' : 'igual'}"><b class="t">${d < 0 ? '▼ Melhorou' : d > 0 ? '▲ Piorou' : '= Quase igual'}</b>${c ? `<p class="alvo ${ok ? 'sim' : ''}">${!ok && Z && lo <= goal ? 'Pode chegar à meta' : ok ? (real ? 'Na meta' : 'Deve chegar à meta') : real ? 'Fora da meta' : close ? 'Perto: pode chegar à meta' : 'Ainda não chega à meta'}: ${s1(goal)}</p>` : ''}<p class="fr">Cada carro ${real ? 'esperou' : 'deve esperar'} ${Z ? `de <b>${s1(lo).replace(' s', '')} a ${s1(hi)}</b>` : `${real ? '' : 'cerca de '}<b>${s1(now)}</b>`}. Antes: ${s1(was)}.${link}</p>
     ${R.length > 1 ? `<table>${R.map((r, i) => `<tr><td>${badge(i)}${short(S[i].name)}</td><td>${s1(r.was)}</td><td>→</td><td class="${['bom', '', 'ruim'][verdict(r) + 1]}">${Z ? '~' : ''}${s1(r.now)}</td></tr>`).join('')}</table>` : ''}${hurt >= 0 ? `<p>No total melhorou, mas ${badge(hurt)} espera mais.</p>` : ''}
     <p class="nota">${real ? 'Resultado oficial da última manhã.' : `Previsão aproximada, com os mesmos carros da manhã.${close ? ' Você pode esperar o resultado ou tentar baixar mais.' : ''}${Z ? ' Pôr ou tirar semáforo muda o caminho dos motoristas, por isso a faixa é larga.' : ''}${c ? ' O resultado oficial sai às 9h.' : ''}`}</p></div>${c && real && ok ? '' : undo(d > 0)}`, d, ok];
+}
+
+/** cada mudança do jogador aqui, da mais nova para a mais antiga, com a espera antes e depois dela, e as manhãs medidas */
+function moves(v: PanelView, ns: number[], goal = 0): string {
+  const d = diaryOf(v.sim.world.mandate.s.diary, ns); if (!d?.entries.length) return ''; const s1 = (x: number) => secs(x, goal || x), L = d.entries, M = L.filter((e) => e.kind === 'mudou'), SHOW = 3;
+  const time = (t: number) => `${WEEK[Math.floor(t / 86400) % 7]}, dia ${Math.floor(t / 86400) + 1}, ${Math.floor((t % 86400) / 3600)}h${String(Math.floor((t % 3600) / 60)).padStart(2, '0')}`, tone = (was: number, now: number) => ['bom', '', 'ruim'][verdict({ was, now }) + 1];
+  let n = M.length, rows = L.slice().reverse().map((e, i, R) => {
+    if (e.kind === 'manha') { const m = R.slice(i + 1).find((x) => x.kind === 'mudou'), p = m?.kind === 'mudou' && m.now && R.slice(i + 1).indexOf(m) === 0 ? (m.range ? `previsto: ${s1(m.range[0]).replace(' s', '')} a ${s1(m.range[1])}` : `previsto: cerca de ${s1(m.now.all)}`) : ''; return `<li class="medida"><i>✓</i><div><b>Resultado oficial: ${s1(e.real)}</b><small>${time(e.t)}${p ? `. ${p[0].toUpperCase()}${p.slice(1)}` : ''}</small></div></li>`; }
+    const k = n--, { was, now } = e;
+    return `<li class="${was && now ? tone(was.all, now.all) : ''}"><i>${k}</i><div><b>${esc(e.title)}</b><small>${time(e.t)}${e.cost > 0 ? `, custou ${money(e.cost)}` : e.cost < 0 ? `, devolveu ${money(-e.cost)}` : ''}</small>${was && now ? `<span class="ad">Espera ${s1(was.all)} → <b class="${tone(was.all, now.all)}">${e.range ? `${s1(e.range[0]).replace(' s', '')} a ${s1(e.range[1])}` : s1(now.all)}</b></span>${now.sides.length > 1 ? `<span class="vias">${now.sides.map((x, j) => `<span>${badge(j)}${s1(was.sides[j])} → <b class="${tone(was.sides[j], x)}">${e.range ? '~' : ''}${s1(x)}</b></span>`).join('')}</span>` : ''}` : '<small>Sem manhã gravada para prever o efeito.</small>'}</div></li>`;
+  });
+  const all = rows.length; if (!v.allMoves) rows = rows.slice(0, SHOW);
+  return `<h3 class="t" id="hist">Suas mudanças aqui</h3><p class="nota">A mais nova em cima. Cada uma compara com a situação logo antes dela.</p><ol class="hist">${rows.join('')}</ol>${all > SHOW ? `<button class="mais" data-act="todas" aria-expanded="${v.allMoves}">${v.allMoves ? 'Mostrar só as últimas' : `Ver o histórico todo (${all})`}</button>` : ''}`;
 }
 
 /** de onde vem quem segue para leste, norte, oeste, sul */
@@ -131,10 +147,11 @@ function junction(v: PanelView): Body {
   else if (c) h += big(num(done && c.seen.length ? c.now : c.base, c.goal < 15 ? 1 : 0), 's', 'parado, em média, das 7h às 9h', `<b class="meta">Meta: ${secs(c.goal, c.goal)}</b>${c.need > 1 ? 'por dois dias úteis seguidos' : ''}`);
   else if (last) h += ended(v, last);
   else h += big(num(now), 's', 'parado, em média, agora', Number.isNaN(y) ? '' : `Ontem, neste horário: ${sec(y)}`);
+  const past = moves(v, ns, c?.goal ?? last?.goal); if (eff) h += past;
   // quem esperou mais na última manhã: é o que permite decidir sem pedir dica
   const Q = c && !eff ? v.waits(ns, S.map((z) => z.edges), c.base) : []; if (Q.length > 1 && Q.every((q) => !Number.isNaN(q))) h += `<h3 class="t">Quem esperou na última manhã</h3>${S.map((z, k) => kv(`${badge(k)}${short(z.name)}`, sec(Q[k]))).join('')}`;
   const main = asks || F.endsWith('faixas');
-  if (!eff) h += timer();
+  if (!eff) h += timer() + past;
   const put = !on && can('signal') ? `<div class="bts">${btn('sinal:1', `Instalar semáforo por ${money(FISCAL.signalBuild)}`, `larga${c?.lesson === 'instalar' ? ' guia' : ''}`)}</div>` : ''; if (!asks) h += put;
   // alargar: na lição, a obra é feita na própria rua; nos demais, há também um atalho aqui
   const from = (e: number) => FROM[Math.round(heading(v, e) / (Math.PI / 2) + 4) % 4];
@@ -195,11 +212,11 @@ function road(v: PanelView): Body {
   const ends = [e, eb].filter((x) => x >= 0).map((x) => { const q = T.queued[x]; return `<div class="apr">${lamp(N.sig[x] >= 0 ? N.light(x, t) : N.yields(x) ? 'cede' : 'pref')}${arrow(heading(v, x))}<span>${N.sig[x] >= 0 ? `Semáforo, verde ${num(N.green(x))} de ${CYCLE_S} s` : N.inner[x] ? 'Dentro do cruzamento' : N.yields(x) ? 'Dá a preferência' : 'Preferencial'}<small>${q >= 1 ? `fila de ${num(q)} carros (${num(Math.min(g.eLen[x], (q * JAM_M) / g.eLanes[x]))} m)${T.spill[x] > 0 ? ', barrada à frente' : ''}` : 'sem fila'}</small></span><b>${sec(T.wait[x])}</b></div>`; }).join('');
   const c = w.mandate.open.find((c) => c.id === v.callId && c.kind === 'transito'), eff = outcome(v, v.junction(l), c), done = !!c && w.mandate.acted(c), src = g.data.laneSrc?.[l], base = g.baseLanes[e];
   const lane = !can('lanes') ? '' : `<div class="passo"><span><b>Faixas por sentido</b><small>${n < maxL ? `mais uma custa ${money(v.iv.lanesCost(W, n + 1))}; em caixa, ${money(w.econ.budget.balance)}` : 'não cabe outra'}</small></span>${btn('faixa:-1', '−1', '', n <= 1, 'Tirar uma faixa')}<output class="t">${n}</output>${btn('faixa:1', '+1', '', n >= maxL, 'Abrir uma faixa')}</div><p class="nota">${n !== base ? `Antes de você: ${base}. ` : ''}${src === 0 ? 'Número de faixas registrado no OpenStreetMap.' : src === 1 ? 'Estimativa: no OpenStreetMap, só outros trechos desta rua têm o número de faixas.' : src === 2 ? 'Estimativa pelo tipo de rua: o OpenStreetMap não informa as faixas daqui.' : ''}</p>`;
-  if (c) return [`<span class="sit">Chamado de trânsito · ${daysLeft(v, c)}</span><span class="ruas">${street(g.name(l))}</span>${X}`, `${eff ? eff[0] : ''}${lane}${kv(W.length > 1 ? 'Trecho estreito, até a esquina' : 'Comprimento do trecho', `${num(W.reduce((a, x) => a + g.data.len[x], 0))} m`)}${eff?.[2] ? '' : tips(v, c.lesson !== 'faixas' ? callText(w, c).hints : done ? ['A obra está feita. Agora é esperar: o resultado oficial sai às 9h.'] : ['Você já está no trecho estreito.', 'Abra uma faixa e veja se a espera cai.'])}<button class="mais" data-act="chamado:${c.id}">Voltar ao cruzamento</button>`, done ? nextUp(v, c, eff?.[2] ? undefined : 'larga sec') : ''];
+  if (c) return [`<span class="sit">Chamado de trânsito · ${daysLeft(v, c)}</span><span class="ruas">${street(g.name(l))}</span>${X}`, `${eff ? eff[0] : ''}${lane}${moves(v, c.nodes, c.goal)}${kv(W.length > 1 ? 'Trecho estreito, até a esquina' : 'Comprimento do trecho', `${num(W.reduce((a, x) => a + g.data.len[x], 0))} m`)}${eff?.[2] ? '' : tips(v, c.lesson !== 'faixas' ? callText(w, c).hints : done ? ['A obra está feita. Agora é esperar: o resultado oficial sai às 9h.'] : ['Você já está no trecho estreito.', 'Abra uma faixa e veja se a espera cai.'])}<button class="mais" data-act="chamado:${c.id}">Voltar ao cruzamento</button>`, done ? nextUp(v, c, eff?.[2] ? undefined : 'larga sec') : ''];
   return [`<span class="sit">${ROAD_KIND[g.data.cls[l]].split(' ')[0] === g.name(l).split(' ')[0] ? 'Trecho de via' : ROAD_KIND[g.data.cls[l]]}</span><span class="ruas">${street(g.name(l))}</span>${X}`,
     `${big(shut ? '0' : num((v.sample ? g.eVf[e] * (1 - v.sample.flow.jam[e]) : T.vNow[e]) * 3.6), 'km/h', shut ? 'via fechada' : v.sample ? 'é a velocidade às 7h30' : 'é a velocidade agora', `${shut ? '' : `<b class="meta">Com a rua livre: ${num(g.eVf[e] * 3.6)} km/h</b>`}${num(flow)} carros por hora, ${num(g.data.len[l])} m, ${two ? 'mão dupla' : 'mão única'}`)}
     ${!can('speed') ? '' : `<div class="passo"><span><b>Limite</b><small>até ${maxV} km/h; mudar custa ${money(FISCAL.speedChange)}</small></span>${btn('limite:-10', '−10', '', k <= 10, 'Baixar 10 km/h')}<output class="t">${k}</output>${btn('limite:10', '+10', '', k + 10 > maxV, 'Subir 10 km/h')}</div>`}
-    ${lane}${eff ? eff[0] : ''}
+    ${lane}${eff ? eff[0] : ''}${moves(v, v.junction(l))}
     ${can('buslane') && BL.includes(l) ? `<div class="passo"><span><b>Faixa só de ônibus</b><small>${bl ? 'os carros têm uma faixa a menos' : `${num(BL.reduce((a, x) => a + g.data.len[x], 0) / 1000, 1)} km desta via por ${money(v.iv.busLaneCost(BL))}`}</small></span>${btn(`so-onibus:${bl ? 0 : 1}`, bl ? 'Apagar' : 'Pintar')}</div>` : ''}
     <h3 class="t">Nas pontas</h3>${ends}<h3 class="t">Ônibus que passam aqui</h3>${lines.slice(0, 12).map((x) => lineRow(v, x.id)).join('') || '<p>Nenhuma linha.</p>'}
     ${can('close') ? `<div class="bts">${btn('fecha', shut ? 'Reabrir trecho' : 'Fechar trecho', shut ? '' : 'perigo')}</div>` : ''}`];

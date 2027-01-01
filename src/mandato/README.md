@@ -18,6 +18,8 @@
 **Eventos:** escuta `minute`, `day`, `trip:end`, `services:updated`, `intervention`; emite `mandate:call|week|end`, `work:result`.
 **Limite:** chamados são problemas da simulação, não queixas reais destes lugares.
 
+**`diary.ts`**: histórico de cada cruzamento em que o jogador mexeu: o que mudou, a espera prevista antes e depois de cada mudança e a medida oficial das 9h (só de mudança feita antes das 7h). Vai no jogo salvo.
+
 **`traffic-log.ts`**: grava fluxo, espera e lentidão de cada aresta das 5h às 22h, a cada 15 min, por 4 dias (3 bytes por aresta e retrato, ~9 MB por dia; fora do jogo salvo). `problems()` acha os trechos ruins do dia.
 
 **`manha.json`**, do mesmo script: retrato da cidade inteira às 7h30, carregado só na lição das cores, que acontece às 6h45, quando as ruas ainda estão vazias. O relógio mostra "07:30, manhã típica" enquanto ele está na tela.

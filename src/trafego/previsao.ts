@@ -86,5 +86,9 @@ export const fresh = (w: World, p: Probe) => !!p.s && p.e.some((e, k) => !p.s![k
 export function mean(p: Probe, E: Effect[], edges: number[]): Effect {
   let a = 0, b = 0, n = 0; p.e.forEach((e, k) => { if (!edges.includes(e)) return; const c = p.q[k].reduce((x, y) => x + y, 0); a += E[k].was * c; b += E[k].now * c; n += c; }); return n ? { was: a / n, now: b / n } : { was: 0, now: 0 };
 }
+/** espera prevista no cruzamento e em cada via, na escala da espera medida no chamado (`base`), com o controle de agora. `k` = essa escala */
+export function outlook(w: World, p: Probe, sides: number[][], base?: number) {
+  const E = effect(w, p), all = mean(p, E, p.e), k = base !== undefined && all.was > 0 ? base / all.was : 1, x = (m: Effect): Effect => ({ was: m.was * k, now: m.now * k }); return { all: x(all), sides: sides.map((e) => x(mean(p, E, e))) };
+}
 /** diferença que o jogador perceberia: menos de meio segundo ou de 6% é a mesma coisa */
 export const verdict = (x: Effect): -1 | 0 | 1 => { const d = x.now - x.was; return Math.abs(d) < Math.max(0.5, x.was * 0.06) ? 0 : d < 0 ? -1 : 1; };

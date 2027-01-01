@@ -81,7 +81,7 @@ export class TrafficSystem implements System<World> {
 
   constructor(g: RoadGraph) {
     this.g = g;
-    const nE = g.nE, F = () => new Float32Array(nE);
+    const nE = g.nE, F = () => new Float32Array(nE); this.idle = new Uint8Array(nE);
     this.cost = F(); this.vNow = g.eVf.slice(); this.vRun = g.eVf.slice(); this.count = F(); this.queued = F(); this.storage = F();
     this.inflow = F(); this.capRate = F(); this.entered = F(); this.congestion = F(); this.base = F(); this.spill = F();
     this.budget = F(); this.budget0 = F(); this.slot = F(); this.budgetT = new Float64Array(nE).fill(-1e9);
@@ -95,15 +95,27 @@ export class TrafficSystem implements System<World> {
 
   /** lotação, capacidade média de saída e espera normal de cada aresta */
   recomputeCapacity() {
-    const g = this.g, N = this.nodes;
+    const g = this.g, N = this.nodes; this.idle.fill(0); this.laid = this.layout(); this.giving = []; this.lit = [];
     for (let e = 0; e < g.nE; e++) {
       const sat = satOf(g.eCls[e]) * g.carLanes(e);
       this.storage[e] = Math.max(1, (g.eLen[e] * g.carLanes(e)) / JAM_M);
-      if (N.sig[e] >= 0) { const G = N.green(e), r = CYCLE_S - G; this.capRate[e] = (sat * G) / CYCLE_S; this.base[e] = (r * r) / (2 * CYCLE_S); }
+      if (N.sig[e] >= 0) { this.lit.push(e); const G = N.green(e), r = CYCLE_S - G; this.capRate[e] = (sat * G) / CYCLE_S; this.base[e] = (r * r) / (2 * CYCLE_S); }
       else if (N.inner[e] || !N.yields(e)) { this.capRate[e] = sat; this.base[e] = 0.5; }
-      else { const c = Math.min(sat, gapCapacity(N.conflicting(e, this.inflow)) * Math.min(2, g.carLanes(e))); this.capRate[e] = c; this.base[e] = Math.min(20, 1 / c); }
+      else { this.giving.push(e); const c = Math.min(sat, gapCapacity(N.conflicting(e, this.inflow)) * Math.min(2, g.carLanes(e))); this.capRate[e] = c; this.base[e] = Math.min(20, 1 / c); }
     }
   }
+
+  /** o que só muda quando alguém mexe na rua; e as chegadas que cedem a outras ou têm semáforo */
+  private layout() { const g = this.g; return `${g.lanesVersion}|${g.busLaneVersion}|${this.nodes.version}`; }
+  private laid = ''; private giving: number[] = []; private lit: number[] = [];
+  /** o mesmo que `recomputeCapacity` quando só o movimento e os tempos dos sinais mudaram */
+  private refreshCapacity() {
+    if (this.laid !== this.layout()) return this.recomputeCapacity(); const g = this.g, N = this.nodes, Q = this.inflow, none = gapCapacity(0);
+    for (const e of this.lit) { const was = this.base[e], sat = satOf(g.eCls[e]) * g.carLanes(e), G = N.green(e), r = CYCLE_S - G; this.capRate[e] = (sat * G) / CYCLE_S; this.base[e] = (r * r) / (2 * CYCLE_S); if (this.base[e] !== was) this.idle[e] = 0; }
+    for (const e of this.giving) { const was = this.base[e], n = g.carLanes(e), q = N.conflicting(e, Q), c = Math.min(satOf(g.eCls[e]) * n, (q <= 1 ? none : gapCapacity(q)) * Math.min(2, n)); this.capRate[e] = c; this.base[e] = Math.min(20, 1 / c); if (this.base[e] !== was) this.idle[e] = 0; }
+  }
+  /** 1 = rua sem movimento nenhum e já de volta ao normal: nada nela muda até alguém entrar */
+  private idle: Uint8Array;
 
   // ---------------- semáforos (ações do jogador) ----------------
   private demand = (e: number) => this.inflow[e] / 3600 + this.queued[e] / 600;
@@ -151,9 +163,11 @@ export class TrafficSystem implements System<World> {
     return v(b) * (1 - f) + v(b + 1) * f;
   }
 
+  private speeds = -1;
   private recomputeCost() {
     const g = this.g;
-    for (let e = 0; e < g.nE; e++) this.cost[e] = g.eLen[e] / this.vRun[e] + Math.max(this.wait[e], this.headWait(e) - this.red(e)) + 1;
+    if (this.router && this.speeds !== g.speedVersion) { this.speeds = g.speedVersion; this.router.setFloor(Float32Array.from(this.cost, (_, e) => (g.eLen[e] / g.eVf[e] + 1) * 0.99999)); } // o melhor tempo possível: via livre e nenhuma espera
+    for (let e = 0; e < g.nE; e++) this.cost[e] = g.eLen[e] / this.vRun[e] + (this.qHead[e] < 0 ? this.wait[e] : Math.max(this.wait[e], this.headWait(e) - this.red(e))) + 1;
   }
   private red(e: number) { return CYCLE_S - this.nodes.green(e); }
   /** há quanto tempo (s) o primeiro da fila espera */
@@ -263,20 +277,25 @@ export class TrafficSystem implements System<World> {
 
   private updateEdges(dt: number) {
     const g = this.g, nE = g.nE, k = 1 - Math.exp(-dt / TAU_S), kw = 1 - Math.exp(-dt / 600);
-    for (let e = 0; e < nE; e++) { this.inflow[e] += ((this.entered[e] * 3600) / dt - this.inflow[e]) * k; this.entered[e] = 0; }
+    const { inflow, entered, idle } = this;
+    for (let e = 0; e < nE; e++) {
+      const n = entered[e]; if (n === 0) { if (inflow[e] === 0) continue; const q = inflow[e] - inflow[e] * k; inflow[e] = q < 0.01 ? 0 : q; continue; } // menos de 1 carro a cada 100 h é zero
+      inflow[e] += ((n * 3600) / dt - inflow[e]) * k; entered[e] = 0; idle[e] = 0;
+    }
     if ((this.sinceRetime += dt) >= RETIME_S) { // a demanda inclui dissolver a fila atual em 10 min
       this.sinceRetime = 0; this.nodes.retime(this.demand, this.sat);
     }
     this.saveHist();
-    this.recomputeCapacity();
+    this.refreshCapacity();
     for (let e = 0; e < nE; e++) {
-      const vf = g.eVf[e];
+      if (idle[e]) continue; const vf = g.eVf[e];
       if (this.qHead[e] < 0) this.wait[e] += (this.base[e] - this.wait[e]) * kw; // sem fila, esquece aos poucos
       // andando: velocidade cai com a densidade dos que rodam (fluxo / velocidade livre, sobre a densidade de fila)
       this.vRun[e] = vf * Math.max(0.35, 1 - (this.inflow[e] / 3600 / vf) * (JAM_M / g.carLanes(e)));
-      const extra = Math.max(0, this.wait[e] - 1.25 * this.base[e] - 5, this.headWait(e) - this.red(e) - 15);
+      let extra = Math.max(0, this.wait[e] - 1.25 * this.base[e] - 5); if (this.qHead[e] >= 0) extra = Math.max(extra, this.headWait(e) - this.red(e) - 15);
       const free = Math.max(g.eLen[e], 200) / vf, f = (free / (free + extra)) * (this.vRun[e] / vf);
       this.congestion[e] = 1 - f; this.vNow[e] = vf * f;
+      if (inflow[e] === 0 && this.qHead[e] < 0 && Math.abs(this.wait[e] - this.base[e]) < 0.01) { this.wait[e] = this.base[e]; idle[e] = 1; }
     }
     this.recomputeCost();
   }

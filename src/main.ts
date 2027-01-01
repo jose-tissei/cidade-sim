@@ -65,7 +65,7 @@ async function boot() {
   let last = performance.now();
   const loop = (now: number) => {
     const dt = (now - last) / 1000; last = now;
-    if (ui.until) sim.engine.burn(45, ui.until); else sim.engine.advance(dt, 10);
+    if (ui.until) sim.engine.burn(90, ui.until); else sim.engine.advance(dt, 10);
     ui.frame();
     requestAnimationFrame(loop);
   };

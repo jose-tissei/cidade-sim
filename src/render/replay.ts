@@ -34,11 +34,15 @@ export class Replay {
   span(a: number, b: number) { const d = this.tape; this.from = Math.max(d.t0, Math.min(d.end - STEP, a)); this.to = Math.min(d.end, Math.max(this.from + STEP, b)); this.seek(this.from); }
   /** repete só a volta do pior momento do trecho aberto */
   peak() { let k = 0, m = -1; this.series.forEach((v, i) => { const t = this.tape.time(i); if (t >= this.from && t <= this.to && v > m) { m = v; k = i; } }); const t = this.tape.time(k); this.span(t - 300, t + 900); return this; }
-  /** `rough`: arrastando a linha do tempo; o cruzamento só é refeito ao soltar */
+  /** `rough`: arrastando a linha do tempo; as ruas mudam na hora e quem refaz os carros do cruzamento é `settle`, a cada quadro */
   seek(t: number, rough = false) {
-    this.t = Math.max(this.from, Math.min(this.to, t)); this.fed = this.t; this.read(); if (rough) return;
-    this.preview = this.junction ? new JunctionPreview(this.w, this.nodes, this.approaches, this.flow, this.t) : null;
+    this.t = Math.max(this.from, Math.min(this.to, t)); this.fed = this.t; this.read(); if (rough) this.late = this.junction; else this.remake();
   }
+  /** os carros do cruzamento ainda são os de outra hora */
+  private late = false; private made = 0; private cost = 0;
+  private remake() { const a = performance.now(); this.late = false; this.preview = this.junction ? new JunctionPreview(this.w, this.nodes, this.approaches, this.flow, this.t) : null; this.made = performance.now(); this.cost = this.made - a; }
+  /** durante o arraste: refaz os carros para a hora mostrada, com folga para um celular lento não travar */
+  settle() { if (this.late && performance.now() - this.made > Math.max(90, this.cost * 4)) this.remake(); }
   private read() { this.tape.frame(this.t, this.flow); this.gain?.(this.tape)?.forEach((r, e) => { this.flow.wait[e] *= r; }); }
   /** `s` segundos de verdade */
   advance(s: number) {

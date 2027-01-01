@@ -4,7 +4,9 @@ import { Replay } from './replay.ts';
 import { ZONES } from '../geo/types.ts';
 import { COVER, sidesOf, ZONE_COLOR, type LayerId, type RenderState, type Side } from './state.ts';
 import { bairroAt, shortName, StreetLabels } from './labels.ts';
-import { effect, mean, probe, type Probe } from '../trafego/previsao.ts';
+import { effect, mean, outlook, probe, spread, type Probe } from '../trafego/previsao.ts';
+import { CYCLE_S, LOST } from '../trafego/intersections.ts';
+import { describe, note, setupOf, type Entry } from '../mandato/diary.ts';
 import { emptyFlow, type Flow } from '../mandato/traffic-log.ts';
 import { FACILITY_CAP } from '../servicos/services-system.ts';
 import { digest, tidy, type News } from './news.ts';
@@ -63,7 +65,7 @@ export class UI implements PanelView {
   building: { cell: BuildingCell; b: number } | null = null;
   /** mapa 3D: o Three.js carrega depois da interface; sem WebGL, fica null */
   r3: Renderer3D | null = null; private labels: StreetLabels;
-  more = false; tip = 0; callId = -1; bairro = -1; private sides: Side[] = [];
+  more = false; allMoves = false; tip = 0; callId = -1; bairro = -1; private sides: Side[] = [];
   private tut = new Tutorial(this); readonly sound = new Sound();
   /** terrenos à venda na tela e o escolhido */
   offers: Offer[] = []; pick = -1; offerType = 0; private search: SiteSearch | null = null;
@@ -126,6 +128,8 @@ export class UI implements PanelView {
       case 'gira':
         if (x === 'city') return this.wholeCity(); if (x !== 'tiltD') return this.r3?.rotate(x === 'rotL' ? -30 : 30, 0);
         if (this.r3) this.goTo(this.vp.cx, this.vp.cy, this.vp.k, this.r3.tilt > 20 ? 8 : 58, true); return;
+      case 'hist': $('hist')?.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); return;
+      case 'todas': this.allMoves = !this.allMoves; return this.panels();
       case 'mais': this.more = !this.more; return this.panels();
       case 'dica': this.tip++; return this.panels();
       case 'libera': this.mandate.s.free = true; this.note({ title: 'Tudo liberado', text: 'Todas as ferramentas já estão na lista.', cls: 'ok' }, true); return this.panels();
@@ -428,13 +432,25 @@ export class UI implements PanelView {
   }
   /** muda um cruzamento ou uma rua guardando antes como estava; o painel conta o efeito, sem aviso por cima do mapa */
   private change(ns: number[], links: number[], go: () => Result) {
-    const N = this.sim.world.traffic.nodes, L = this.mandate.s.origins, had = this.iv.origin(ns), on = N.at[ns[0]] >= 0, o = this.iv.remember(ns, links, had ? undefined : this.probe(ns)), r = go();
-    if (!r.ok) { if (!had) L.splice(L.indexOf(o), 1); return this.tell(r); } o.cost += r.cost; this.iv.last = null; this.dismiss(); this.vp.version++; this.rp?.seek(this.rp.t);
+    const N = this.sim.world.traffic.nodes, L = this.mandate.s.origins, had = this.iv.origin(ns), on = N.at[ns[0]] >= 0, o = this.iv.remember(ns, links, had ? undefined : this.probe(ns)), log = this.record(ns, links, o.probe), r = go();
+    if (!r.ok) { if (!had) L.splice(L.indexOf(o), 1); return this.tell(r); } o.cost += r.cost; log(r.cost); this.iv.last = null; this.dismiss(); this.vp.version++; this.rp?.seek(this.rp.t);
     if (this.panel === 'cruz') this.state.selectedNodes = N.nodesAt(ns[0]); if (!on && N.at[ns[0]] >= 0) this.visit(() => this.r3!.signalSpot(ns, this.mobile ? 19 : 26)); this.panels(); $('corpo').scrollTop = 0;
+  }
+  /** chame antes de mudar; o que volta, chame depois: anota a mudança, com a espera prevista antes e depois dela */
+  private record(ns: number[], links: number[], p?: Probe) {
+    const w = this.sim.world, S0 = setupOf(w, ns, links), base = this.mandate.open.find((c) => c.kind === 'transito' && c.nodes.some((n) => ns.includes(n)))?.base, E0 = p && effect(w, p);
+    return (cost: number, title = '') => {
+      const at = w.traffic.nodes.nodesAt(ns[0]), text = describe(S0, setupOf(w, ns, links), CYCLE_S - 2 * LOST); if (!text) return; const e: Entry = { kind: 'mudou', t: this.sim.engine.clock.t, title: title || text, cost }, Z = sidesOf(w, at);
+      if (p && E0) { // as vias são as de agora, antes e depois: pôr um semáforo pode trocar A e B
+        const now = outlook(w, p, Z.map((z) => z.edges), base), all = mean(p, E0, p.e), k = now.all.was > 0 && base !== undefined ? now.all.was / all.was : 1, r = spread(w, p), one = (v: number) => +v.toFixed(1);
+        e.was = { all: one(all.now * k), sides: Z.map((z) => one(mean(p, E0, z.edges).now * k)) }; e.now = { all: one(now.all.now), sides: now.sides.map((x) => one(x.now)) }; if (r) e.range = [one(now.all.now * r[0]), one(now.all.now * r[1])];
+      }
+      note(this.mandate.s.diary, at, Z.map((z) => z.name), e);
+    };
   }
   /** volta o lugar em foco ao que era antes do jogador */
   private revert() {
-    const s = this.state, ns = this.panel === 'via' ? this.junction(s.selectedLink) : s.selectedNodes, o = this.iv.origin(ns); if (!o) return; const g = this.sim.world.graph, works = o.lanes.some(([l, n]) => g.eLanes[g.linkFwd[l]] !== n), light = o.nodes.some((n) => (g.nodeSignal[n] === 1) !== o.signal.includes(n)), back = this.iv.revert(o); this.vp.version++; this.rp?.seek(this.rp.t);
+    const s = this.state, ns = this.panel === 'via' ? this.junction(s.selectedLink) : s.selectedNodes, o = this.iv.origin(ns); if (!o) return; const g = this.sim.world.graph, works = o.lanes.some(([l, n]) => g.eLanes[g.linkFwd[l]] !== n), light = o.nodes.some((n) => (g.nodeSignal[n] === 1) !== o.signal.includes(n)), log = this.record(o.nodes, o.lanes.map((x) => x[0]), o.probe), back = this.iv.revert(o); log(-back, 'Voltou como estava'); this.vp.version++; this.rp?.seek(this.rp.t);
     if (this.panel === 'cruz') s.selectedNodes = this.sim.world.traffic.nodes.nodesAt(ns[0]); this.note({ title: 'Voltou como estava', text: back ? `${money(back)} de volta ao caixa.` : works ? 'As obras desta rua foram desfeitas.' : light ? 'O semáforo voltou ao que era.' : o.green === null ? 'O sinal voltou ao automático.' : 'O tempo do sinal voltou ao que era.', cls: 'ok', secs: 4 }, true); this.panels();
   }
   /** a partida guiada só mostra o replay depois de ensinar a usá-lo */
@@ -502,7 +518,7 @@ export class UI implements PanelView {
   // ---------------- painel ----------------
   /** chamado em foco no mapa */
   get call() { return this.mandate.s.calls.find((c) => c.id === this.callId); }
-  private unfocus() { this.dropOffers(); this.callId = -1; this.state.zone = null; this.state.line = -1; this.more = false; this.tip = 0; this.labels.dots = []; this.labels.dotsKey = ''; }
+  private unfocus() { this.dropOffers(); this.callId = -1; this.state.zone = null; this.state.line = -1; this.more = this.allMoves = false; this.tip = 0; this.labels.dots = []; this.labels.dotsKey = ''; }
   openPanel(p: Panel) {
     if (p !== 'pedido' && p !== 'cruz' && p !== 'terreno' && !(p === 'via' && this.onWay(this.state.selectedLink))) this.unfocus();
     const fresh = this.panel !== p, group = tabsOf(p) && tabsOf(this.panel) === tabsOf(p), el = $('painel'); this.panel = p; document.body.classList.remove('leque', 'camadas'); document.body.classList.add('painel');
@@ -614,7 +630,7 @@ export class UI implements PanelView {
     if (this.rp && !this.sim.engine.clock.paused) return this.leaveReplay(); const p = this.rp;
     if (p && p.nodes.join() !== key) { const n = p.auto && !key ? null : this.makeReplay(ns, p.auto, p.back); if (!n) return this.leaveReplay(); this.rp = p.auto && !ns.some((x) => p.nodes.includes(x)) ? n : n.like(p); this.panels(); }
     else if (!p && key && key !== this.live && this.sim.engine.clock.paused) { this.rp = this.makeReplay(ns, true, 0); if (!this.replayTaught) this.rp?.peak(); if (!this.rp) this.live = key; this.panels(); }
-    const q = r.plain ? null : this.rp; if (q && !this.scrubbing) q.advance(dt);
+    const q = r.plain ? null : this.rp; if (q) { if (this.scrubbing) q.settle(); else q.advance(dt); }
     if (r.preview !== (q?.preview ?? null) || !!r.replay !== !!q || (q && r.replay!.flow !== q.flow)) { r.preview = q?.preview ?? null; r.replay = q && { t: q.t, flow: q.flow, wide: !q.tape.ref }; r.refresh(); }
     if (q) { r.replay!.t = q.t; r.replay!.wide = !q.tape.ref; const i = $('ragora'); if (i) i.style.left = `${((q.t - q.from) / (q.to - q.from)) * 100}%`; }
   }
@@ -637,7 +653,7 @@ export class UI implements PanelView {
   /** arrastar a linha do tempo do replay */
   scrubbing = false;
   private scrub() {
-    const el = $('replay'), go = (e: PointerEvent, rough: boolean) => { const b = $('rtrilho')?.getBoundingClientRect(), p = this.rp; if (b && p) { p.seek(p.from + Math.max(0, Math.min(0.999, (e.clientX - b.left) / b.width)) * (p.to - p.from), rough); this.clock(); } };
+    let x = 0; const el = $('replay'), go = (e: PointerEvent, rough: boolean) => { if (e.type !== 'pointercancel') x = e.clientX; /* toque cancelado pelo sistema pode vir sem posição */ const b = $('rtrilho')?.getBoundingClientRect(), p = this.rp; if (b && p) { p.seek(p.from + Math.max(0, Math.min(0.999, (x - b.left) / b.width)) * (p.to - p.from), rough); this.clock(); } };
     el.addEventListener('pointerdown', (e) => { if (!(e.target as Element).closest('#rtrilho')) return; el.setPointerCapture(e.pointerId); this.scrubbing = true; go(e, true); });
     el.addEventListener('pointermove', (e) => { if (this.scrubbing) go(e, true); });
     for (const k of ['pointerup', 'pointercancel'] as const) el.addEventListener(k, (e) => { if (this.scrubbing) { this.scrubbing = false; go(e, false); } });

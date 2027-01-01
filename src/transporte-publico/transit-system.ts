@@ -133,7 +133,8 @@ export class TransitSystem implements System<World> {
       const bi = this.entIdx[ent];
       const accessM = Math.hypot(this.gxs[ent] - ox, this.gys[ent] - oy);
       for (let j = bi + 1; j < line.stopX.length; j++) {
-        const egressM = Math.hypot(line.stopX[j] - dx, line.stopY[j] - dy);
+        const ex = line.stopX[j] - dx, ey = line.stopY[j] - dy; if (ex > maxWalk || ex < -maxWalk || ey > maxWalk || ey < -maxWalk) continue; // longe: nem calcula a distância
+        const egressM = Math.hypot(ex, ey);
         if (egressM > maxWalk) continue;
         const ride = (line.cumDist[j] - line.cumDist[bi]) / BUS_SPEED_EST + (line.delay ? line.delay[j] - line.delay[bi] : 0);
         const wait = hw * 30; // metade do intervalo

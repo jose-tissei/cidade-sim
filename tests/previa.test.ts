@@ -44,4 +44,9 @@ describe('gravação do trânsito e replay', () => {
     expect(R.tape.ref).toBe(true); expect(R.from).toBeGreaterThanOrEqual(6 * 3600); expect(R.to).toBeLessThanOrEqual(10 * 3600); R.speed = 300; let back = false, last = R.t;
     expect(R.to - R.from).toBeLessThan(4 * 3600); for (let i = 0; i < 1200; i++) { R.advance(0.05); expect(R.t).toBeGreaterThanOrEqual(R.from); expect(R.t).toBeLessThanOrEqual(R.to); if (R.t < last) back = true; last = R.t; } expect(back).toBe(true); expect(w.clock.t).toBe(t);
   });
+  it('ao arrastar a linha do tempo, os carros do cruzamento passam para a hora mostrada', async () => {
+    const ns = [...w.traffic.nodes.nodesAt(LESSONS.verde.node!)], R = new Replay(w, w.mandate.log.tapes(ns), ns, sidesOf(w, ns).flatMap((z) => z.edges), true), cars = () => { let n = 0; R.preview!.forEach(() => n++); return n; };
+    R.open(0, -1); const calm = cars(), top = R.tape.time(R.series.indexOf(Math.max(...R.series)));
+    R.seek(top, true); await new Promise((r) => setTimeout(r, 700)); R.settle(); expect(Math.abs(R.preview!.t - top)).toBeLessThan(1); expect(cars()).toBeGreaterThan(calm);
+  });
 });

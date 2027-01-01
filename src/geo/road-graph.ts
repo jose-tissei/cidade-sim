@@ -127,7 +127,10 @@ export class RoadGraph {
     this.closedVersion++;
     for (const e of [this.linkFwd[link], this.linkBwd[link]]) if (e >= 0) this.closed[e] = closed ? 1 : 0;
   }
+  /** muda a cada via que troca de velocidade */
+  speedVersion = 0;
   setLinkSpeedKmh(link: number, kmh: number) {
+    this.speedVersion++;
     for (const e of [this.linkFwd[link], this.linkBwd[link]]) if (e >= 0) this.eVf[e] = (kmh / 3.6) * 0.85;
   }
   setLinkLanes(link: number, lanes: number) {

@@ -1,5 +1,5 @@
 # trafego — roteamento, filas e cruzamentos
-**Arquivos:** `router.ts` (A*, custo = tempo andando + espera na fila), `intersections.ts` (semáforos e preferenciais), `traffic-system.ts` (veículos e filas).
+**Arquivos:** `router.ts` (A* com marcos, custo = tempo andando + espera na fila; aceita rota até um pouco mais longa que a ótima, em média 0,05%, para olhar menos ruas), `intersections.ts` (semáforos e preferenciais), `traffic-system.ts` (veículos e filas).
 
 **Fila espacial.** Cada trecho tem lotação (faixas × comprimento ÷ 7,5 m). Cheio, não recebe ninguém: quem vem atrás fica parado e a fila **recua para o cruzamento anterior** (*spillback*). A saída é por ordem de chegada; com várias faixas, quem tem o destino livre passa por até (faixas − 1) pacotes barrados. Fila barrada por mais de 90 s se espreme e passa, um pacote a cada 20 s, para que filas em círculo não travem para sempre.
 

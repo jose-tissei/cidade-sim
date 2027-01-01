@@ -4,6 +4,7 @@ import { SERVICE_LABEL } from '../servicos/services-system.ts';
 import { makeRng, type Rng } from '../geo/geom.ts';
 import { PeakStats, PEAK_H } from './peak-stats.ts';
 import { TrafficLog } from './traffic-log.ts';
+import { morning, type Diary } from './diary.ts';
 import type { Origin } from '../sim/interventions.ts';
 import { LESSONS, scenario, type Lesson, type Scenario, type Step, type Tool } from './scenarios.ts';
 import BASE from './base.json';
@@ -46,6 +47,8 @@ export interface MandateState {
   ride: { mark: number; day: number };
   /** lugares em que o jogador mexeu, como eram antes */
   origins: Origin[];
+  /** o que o jogador fez em cada cruzamento e o efeito de cada mudança */
+  diary: Diary[];
   /** o jogador já aprendeu a usar o replay (partida guiada) */
   coached: boolean;
 }
@@ -83,7 +86,7 @@ export class MandateSystem implements System<World> {
 
   constructor(id: string | undefined, seed: number) {
     this.rules = scenario(id); this.rng = makeRng(seed + 77);
-    this.s = { approval: this.rules.start ?? RULES.start, calls: [], works: [], weeks: [], used: [], usedPlaces: [], red: 0, outcome: null, ended: -1, cov0: [], covWeek: [], peak0: 0, peakSum: 0, peakN: 0, lastPeak: 0, bus0: 0, busShare: 0, rng: 0, nextId: 1, queue: [], taught: [], free: false, stage2: false, ride: { mark: 0, day: 0 }, origins: [], coached: false };
+    this.s = { approval: this.rules.start ?? RULES.start, calls: [], works: [], weeks: [], used: [], usedPlaces: [], red: 0, outcome: null, ended: -1, cov0: [], covWeek: [], peak0: 0, peakSum: 0, peakN: 0, lastPeak: 0, bus0: 0, busShare: 0, rng: 0, nextId: 1, queue: [], taught: [], free: false, stage2: false, ride: { mark: 0, day: 0 }, origins: [], diary: [], coached: false };
   }
   /** pontos por chamado resolvido ou vencido: atender todos soma 36, perder todos tira 48, em qualquer cenário */
   get solve() { return Math.round(RULES.gain / this.total); }
@@ -143,6 +146,7 @@ export class MandateSystem implements System<World> {
   private closePeak(ctx: SimContext<World>) {
     const s = this.s, day = ctx.clock.day; if (!this.peaks.close(day)) { this.trip.n = this.trip.min = 0; return; }
     if (this.trip.n) { s.lastPeak = this.trip.min / this.trip.n; s.peak0 ||= s.lastPeak; s.peakSum += s.lastPeak; s.peakN++; } this.trip.n = this.trip.min = 0;
+    morning(s.diary, ctx.clock.t, day * 86400 + PEAK_H[0] * 3600, this.open.filter((c) => c.kind === 'transito'), (ns) => this.peaks.wait(ns));
     for (const c of this.open) if (c.kind === 'transito') { c.now = this.peaks.wait(c.nodes); c.seen.push(c.now); const acted = !c.lesson || this.acted(c); /* lição não se resolve sozinha num dia de sorte */ if (acted && c.seen.length >= c.need && c.seen.slice(-c.need).every((x) => x <= c.goal)) this.resolve(c, ctx); else ctx.bus.emit('mandate:call', { id: c.id, status: 'medido' }); }
     for (const k of s.works) {
       if (k.done) continue; if (k.late) { k.late = false; continue; }
